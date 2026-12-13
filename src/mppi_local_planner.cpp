@@ -115,7 +115,9 @@ MppiDecision MppiLocalPlanner::computeCommand(
     decision.score = std::numeric_limits<double>::max();
     decision.minimum_dynamic_clearance =
         std::numeric_limits<double>::infinity();
-    if (trajectory.empty() ||
+    if (!std::isfinite(dynamic_context.lateral_motion.velocity) ||
+        !std::isfinite(dynamic_context.lateral_motion.yaw_rate) ||
+        trajectory.empty() ||
         !std::isfinite(simulation_options_.dt) ||
         simulation_options_.dt <= 0.0 ||
         !std::isfinite(simulation_options_.wheelbase) ||
@@ -256,7 +258,8 @@ MppiDecision MppiLocalPlanner::computeCommand(
 #endif
     for (int rollout = 0; rollout < options_.rollouts; ++rollout) {
         auto& result = rollout_results[static_cast<std::size_t>(rollout)];
-        RolloutSimulator simulator(state, prediction_dt, simulation_options_);
+        RolloutSimulator simulator(state, prediction_dt, simulation_options_,
+                                   dynamic_context.lateral_motion);
         simulator.setSteering(current_steering);
         autompc::State predicted = state;
         autompc::Control previous = nominal;
@@ -409,7 +412,7 @@ MppiDecision MppiLocalPlanner::computeCommand(
     // collision-free set. Keep the best sampled first action as a safety
     // fallback if the aggregate itself crosses an obstacle.
     RolloutSimulator aggregate_simulator(
-        state, prediction_dt, simulation_options_);
+        state, prediction_dt, simulation_options_, dynamic_context.lateral_motion);
     aggregate_simulator.setSteering(current_steering);
     const auto aggregated_next = rolloutStep(
         aggregate_simulator, aggregated_command);

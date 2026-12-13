@@ -5,6 +5,7 @@
 #include <limits>
 #include <vector>
 
+#include "autompc/simulation/dynamic_bicycle.h"
 #include "robotnav/dynamic_obstacle_prediction.h"
 
 namespace robotnav {
@@ -30,6 +31,9 @@ struct DynamicObstacleContext {
     double collision_margin = 0.0;
     double current_time_seconds =
         std::numeric_limits<double>::quiet_NaN();
+
+    // Initial ego motion for dynamic bicycle rollouts.
+    autompc::LateralMotion lateral_motion{};
 
     double predictionFrameAfter(double rollout_seconds) const noexcept {
         if (!std::isfinite(rollout_seconds)) {

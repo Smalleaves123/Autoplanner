@@ -8,14 +8,22 @@
 
 namespace robotnav {
 
+inline autompc::LateralMotion lateralMotionOf(
+    const std::variant<autompc::KinematicBicycleSimulator,
+                       autompc::DynamicBicycleSimulator>& simulator) {
+    const auto* dynamic = std::get_if<autompc::DynamicBicycleSimulator>(&simulator);
+    return dynamic ? dynamic->lateralMotion() : autompc::LateralMotion{};
+}
+
 // Per-rollout vehicle state. Each candidate trajectory owns one instance so
 // MPPI can evaluate rollouts concurrently without sharing hidden dynamics.
 class RolloutSimulator {
 public:
     RolloutSimulator(const autompc::State& state,
                      double dt,
-                     const autompc::SimulationOptions& options)
-        : simulator_(makeSimulator(state, dt, options)) {}
+                     const autompc::SimulationOptions& options,
+                     autompc::LateralMotion motion = {})
+        : simulator_(makeSimulator(state, dt, options, motion)) {}
 
     void setSteering(double steering) {
         std::visit([steering](auto& simulator) {
@@ -37,7 +45,8 @@ private:
 
     static Variant makeSimulator(const autompc::State& state,
                                  double dt,
-                                 const autompc::SimulationOptions& options) {
+                                 const autompc::SimulationOptions& options,
+                                 autompc::LateralMotion motion) {
         if (options.execution_model == "dynamic_bicycle") {
             autompc::DynamicBicycleOptions dynamic;
             dynamic.dt = dt;
@@ -57,7 +66,7 @@ private:
             dynamic.allow_reverse = options.allow_reverse;
             dynamic.max_reverse_velocity = options.max_reverse_velocity;
             return Variant(std::in_place_type<autompc::DynamicBicycleSimulator>,
-                           state, dynamic);
+                           state, dynamic, motion);
         }
         auto kinematic = options;
         kinematic.dt = dt;

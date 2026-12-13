@@ -29,6 +29,28 @@ public:
 
 }  // namespace
 
+TEST(RolloutSimulator, ContinuesDynamicTurnFromFullMotionSnapshot) {
+    autompc::SimulationOptions options;
+    options.execution_model = "dynamic_bicycle";
+    for (double speed : {1.0, 2.0}) {
+        autompc::DynamicBicycleSimulator execution({0.0, 0.0, 0.0, speed});
+        const autompc::Control command{speed, 0.3};
+        for (int i = 0; i < 20; ++i) execution.step(command);
+        ASSERT_GT(execution.lateralVelocity(), 0.0);
+        ASSERT_GT(execution.yawRate(), 0.0);
+        RolloutSimulator rollout(execution.state(), options.dt, options,
+                                 execution.lateralMotion());
+        rollout.setSteering(execution.steering());
+        for (int i = 0; i < 20; ++i) {
+            const auto predicted = rollout.step(command);
+            const auto actual = execution.step(command);
+            EXPECT_NEAR(predicted.x, actual.x, 1e-12);
+            EXPECT_NEAR(predicted.y, actual.y, 1e-12);
+            EXPECT_NEAR(predicted.theta, actual.theta, 1e-12);
+        }
+    }
+}
+
 TEST(LocalPlannerRegistry, CreatesBuiltInLocalPlanners) {
     autoplanner::GridMap map;
     ASSERT_TRUE(map.loadFromTxt(

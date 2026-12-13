@@ -243,6 +243,12 @@ if(BUILD_TESTS AND BUILD_PYTHON_TESTS)
                                  ENVIRONMENT
                                  "PYTHONPATH=${CMAKE_BINARY_DIR}/python"
                                  TIMEOUT 120)
+            robotnav_add_python_test(test_python_robotnav_navigation_recovery
+                                     robotnav/tests/test_navigation_recovery.py)
+            set_tests_properties(test_python_robotnav_navigation_recovery PROPERTIES
+                                 ENVIRONMENT
+                                 "PYTHONPATH=${CMAKE_BINARY_DIR}/python"
+                                 TIMEOUT 120)
         endif()
         robotnav_add_python_test(
             test_python_perception_replay

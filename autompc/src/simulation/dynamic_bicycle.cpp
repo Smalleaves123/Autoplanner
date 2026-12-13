@@ -49,8 +49,12 @@ void validateState(const State& state) {
 }  // namespace
 
 DynamicBicycleSimulator::DynamicBicycleSimulator(
-    const State& initial, DynamicBicycleOptions options)
-    : state_(initial), options_(options) {
+    const State& initial, DynamicBicycleOptions options, LateralMotion motion)
+    : state_(initial), options_(options),
+      lateral_velocity_(motion.velocity), yaw_rate_(motion.yaw_rate) {
+    if (!std::isfinite(lateral_velocity_) || !std::isfinite(yaw_rate_)) {
+        throw std::invalid_argument("lateral motion must be finite");
+    }
     validateOptions(options_);
     validateState(state_);
     const double minimum_velocity = options_.allow_reverse
@@ -79,33 +83,39 @@ State DynamicBicycleSimulator::step(const Control& command) {
     const double next_steering = steering_ + std::clamp(
         steering_delta, -max_steering_delta, max_steering_delta);
 
-    // Linear tire model around the current operating point.  The speed floor
-    // avoids singular slip-angle calculations at standstill while preserving
-    // the correct sign for reverse motion.
-    const double speed_sign = state_.v < 0.0 ? -1.0 : 1.0;
-    const double longitudinal_speed = speed_sign *
-        std::max(std::abs(0.5 * (state_.v + next_velocity)), 0.1);
-    const double beta_front = (lateral_velocity_ +
-                               options_.front_axle * yaw_rate_) /
-                              longitudinal_speed;
-    const double beta_rear = (lateral_velocity_ -
-                              options_.rear_axle * yaw_rate_) /
-                             longitudinal_speed;
-    const double front_force = options_.front_cornering_stiffness *
-        (next_steering - beta_front);
-    const double rear_force = -options_.rear_cornering_stiffness * beta_rear;
-    const double lateral_acceleration =
-        (front_force * std::cos(next_steering) + rear_force) /
-        options_.mass;
-    const double yaw_acceleration =
-        (options_.front_axle * front_force * std::cos(next_steering) -
-         options_.rear_axle * rear_force) / options_.yaw_inertia;
-
-    const double next_lateral_velocity = lateral_velocity_ +
-        lateral_acceleration * options_.dt;
-    const double next_yaw_rate = yaw_rate_ +
-        yaw_acceleration * options_.dt;
+    // Slip angles are undefined at rest. Follow the no-slip axle geometry
+    // at crawling speeds, then blend smoothly into the tire model (m/s).
     const double velocity_midpoint = 0.5 * (state_.v + next_velocity);
+    const double speed = std::abs(next_velocity);
+    const double yaw_kinematic =
+        next_velocity * std::tan(next_steering) / options_.wheelbase;
+    double next_yaw_rate = yaw_kinematic;
+    double next_lateral_velocity = options_.rear_axle * yaw_kinematic;
+    constexpr double crawl = 0.2;
+    constexpr double full_dynamic = 0.5;
+    if (speed > crawl) {
+        // Backward Euler for the coupled lateral/yaw equations. Tire damping
+        // opposes slip in either direction; only the steering input reverses.
+        const double lf = options_.front_axle;
+        const double lr = options_.rear_axle;
+        const double front = options_.front_cornering_stiffness *
+                             std::max(0.0, std::cos(next_steering));
+        const double rear = options_.rear_cornering_stiffness;
+        const double input = std::copysign(front, next_velocity) * next_steering;
+        const double k = options_.dt / speed;
+        const double a = options_.mass + k * (front + rear);
+        const double b = k * (lf * front - lr * rear);
+        const double d = options_.yaw_inertia + k * (lf * lf * front + lr * lr * rear);
+        const double rhs_v = options_.mass * lateral_velocity_ + options_.dt * input;
+        const double rhs_r = options_.yaw_inertia * yaw_rate_ + options_.dt * lf * input;
+        const double determinant = a * d - b * b;
+        const double t = std::min(1.0, (speed - crawl) / (full_dynamic - crawl));
+        const double blend = t * t * (3.0 - 2.0 * t);
+        next_lateral_velocity += blend *
+            ((d * rhs_v - b * rhs_r) / determinant - next_lateral_velocity);
+        next_yaw_rate += blend *
+            ((a * rhs_r - b * rhs_v) / determinant - next_yaw_rate);
+    }
     const double lateral_midpoint =
         0.5 * (lateral_velocity_ + next_lateral_velocity);
     const double yaw_rate_midpoint = 0.5 * (yaw_rate_ + next_yaw_rate);

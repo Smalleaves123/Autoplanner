@@ -308,6 +308,33 @@ TEST(SpaceTimeAStarTest, RiskCostPrefersExtraClearance) {
     std::filesystem::remove(path, error);
 }
 
+TEST(LocalPlannerMotion, BothPlannersAccountForLateralDrift) {
+    const auto map = loadCorridorMap();
+    autoplanner::GridCollisionChecker checker(map);
+    autompc::SimulationOptions simulation;
+    simulation.execution_model = "dynamic_bicycle";
+    simulation.max_steering_rate = 0.0;
+    simulation.max_acceleration = simulation.max_deceleration = 0.0;
+    const auto trajectory = autompc::makeStraightLine(2.0, 2.5, 8.0, 2.5, 1.0, 31);
+    robotnav::MppiOptions options;
+    options.rollouts = 1;
+    options.warm_start = false;
+    robotnav::DynamicObstacleContext drifting;
+    drifting.lateral_motion = {0.3, 0.4};
+    for (const auto* name : {"mppi", "dwa"}) {
+        SCOPED_TRACE(name);
+        auto planner = robotnav::createLocalPlanner(name, checker, simulation, {}, options);
+        ASSERT_NE(planner, nullptr);
+        const autompc::State start{2.0, 2.5, 0.0, 1.0};
+        const autompc::Control command{1.0, 0.0};
+        const auto straight = planner->computeCommand(start, 0.0, trajectory, command);
+        const auto turn = planner->computeCommand(start, 0.0, trajectory, command, drifting);
+        ASSERT_TRUE(straight.feasible);
+        ASSERT_TRUE(turn.feasible);
+        EXPECT_GT(turn.score, straight.score);
+    }
+}
+
 TEST(DwaLocalPlannerTest, RejectsCommandsEnteringPredictedObstacle) {
     const auto path = robotnav_test::artifactPath("dwa_dynamic_map.txt");
     {

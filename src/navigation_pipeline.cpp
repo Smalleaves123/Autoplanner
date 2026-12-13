@@ -562,8 +562,10 @@ PipelineResult NavigationPipeline::run(
 
         if (local_planner) {
             const auto local_planner_begin = std::chrono::steady_clock::now();
+            DynamicObstacleContext context;
+            context.lateral_motion = lateralMotionOf(simulator);
             const auto decision = local_planner->computeCommand(
-                state, simulatorSteering(simulator), result.trajectory, command);
+                state, simulatorSteering(simulator), result.trajectory, command, context);
             result.metrics.local_planner_time_ms +=
                 std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - local_planner_begin)

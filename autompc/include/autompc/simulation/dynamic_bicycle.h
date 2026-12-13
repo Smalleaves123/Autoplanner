@@ -26,10 +26,16 @@ struct DynamicBicycleOptions {
     double max_reverse_velocity = 1.0;
 };
 
+struct LateralMotion {
+    double velocity = 0.0;
+    double yaw_rate = 0.0;
+};
+
 class DynamicBicycleSimulator {
 public:
     explicit DynamicBicycleSimulator(
-        const State& initial, DynamicBicycleOptions options = {});
+        const State& initial, DynamicBicycleOptions options = {},
+        LateralMotion motion = {});
 
     State step(const Control& command);
     void reset(const State& state);
@@ -37,6 +43,7 @@ public:
 
     const State& state() const { return state_; }
     double steering() const { return steering_; }
+    LateralMotion lateralMotion() const { return {lateral_velocity_, yaw_rate_}; }
     double lateralVelocity() const { return lateral_velocity_; }
     double yawRate() const { return yaw_rate_; }
     const DynamicBicycleOptions& options() const { return options_; }

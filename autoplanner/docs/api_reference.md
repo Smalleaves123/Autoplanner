@@ -514,8 +514,19 @@ does not own queues, sensor schedules, maps or planners; callers must discard/
 reinitialize these and not feed the underlying EKF around the filter. The
 multiframe benchmark tests real noisy global search, stopped switching and
 delayed packets, moving confirmation without switching, and persistent room
-ambiguity. Automatic navigation integration and stationarity verification
-remain pending.
+ambiguity.
+
+In `simulate_sensor_navigation.py`, `--auto-relocalize` enables the stopped
+recovery policy when scan matching and health monitoring are active. The
+runner checks fresh odometry and IMU samples before searching. During search
+it suspends mapping and local map corrections. At a confirmed transition,
+`SensorSuite.begin_epoch()` discards queued packets and resets motion deltas
+without restarting sensor sequence numbers, random streams or IMU biases.
+It returns the number discarded. The runner also replaces the mapping,
+tracking and planning pipeline. It holds zero commands while verifying the
+new pose and route. Trace phases are `idle`, `stopping`, `searching`,
+`verifying` and `timed_out`. Timeouts are measured in simulation time and
+latch until the run ends.
 
 ## Middleware-independent perception types
 

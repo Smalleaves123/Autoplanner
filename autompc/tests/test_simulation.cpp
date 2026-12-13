@@ -142,6 +142,42 @@ TEST(DynamicBicycle, BuildsLateralResponseAndYawRate) {
     EXPECT_GT(simulator.yawRate(), 0.0);
 }
 
+TEST(DynamicBicycle, SteeringAtRestCannotMoveVehicle) {
+    DynamicBicycleSimulator simulator({1.0, 2.0, 0.4, 0.0});
+    for (int i = 0; i < 100; ++i) {
+        const auto state = simulator.step({0.0, 0.3});
+        EXPECT_DOUBLE_EQ(state.x, 1.0);
+        EXPECT_DOUBLE_EQ(state.y, 2.0);
+        EXPECT_DOUBLE_EQ(state.theta, 0.4);
+        EXPECT_DOUBLE_EQ(simulator.yawRate(), 0.0);
+        EXPECT_DOUBLE_EQ(simulator.lateralVelocity(), 0.0);
+    }
+}
+
+TEST(DynamicBicycle, CrawlsReversesAndStopsWithoutDrifting) {
+    for (double dt : {0.01, 0.05, 0.1}) {
+        for (double speed : {-1.0, -0.1, 0.1, 0.35, 2.0}) {
+            DynamicBicycleOptions options;
+            options.dt = dt;
+            options.allow_reverse = true;
+            DynamicBicycleSimulator simulator({}, options);
+            for (int i = 0; i < 2.0 / dt; ++i) {
+                const auto state = simulator.step({speed, 0.3});
+                ASSERT_LT(std::hypot(state.x, state.y), 2.2 * std::abs(speed));
+                ASSERT_LT(std::abs(simulator.yawRate()), 1.0);
+            }
+            EXPECT_GT(simulator.yawRate() * speed, 0.0);
+            for (int i = 0; i < 2.0 / dt; ++i) simulator.step({0.0, 0.3});
+            const auto stopped = simulator.state();
+            ASSERT_DOUBLE_EQ(stopped.v, 0.0);
+            const auto held = simulator.step({0.0, -0.3});
+            EXPECT_DOUBLE_EQ(held.x, stopped.x);
+            EXPECT_DOUBLE_EQ(held.y, stopped.y);
+            EXPECT_DOUBLE_EQ(held.theta, stopped.theta);
+        }
+    }
+}
+
 TEST(DynamicBicycle, RejectsMismatchedAxleGeometry) {
     auto options = constrainedDynamicOptions();
     options.rear_axle = 0.9;

@@ -1021,7 +1021,7 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
                     frame,
                     frame_period_seconds,
                     geometry.circumscribed_radius + local_dynamic_margin,
-                    time};
+                    time, lateralMotionOf(simulator)};
                 const auto local_planner_begin = std::chrono::steady_clock::now();
                 const auto decision = local_planner->computeCommand(
                     state, simulatorSteering(simulator), trajectory, command,

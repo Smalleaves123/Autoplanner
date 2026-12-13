@@ -306,11 +306,17 @@ class SensorSuite:
         self._acceleration_bias_rng = {config.sensor_id: random.Random(
             f"{seed}:imu_acceleration_bias:{config.sensor_id}") for config in self.imus}
 
+    def begin_epoch(self) -> int:
+        """Discard queued packets and cross-boundary deltas, preserving noise and IDs."""
+        discarded = len(self._pending)
+        self._pending.clear()
+        self._previous.clear()
+        return discarded
+
     def reset(self) -> None:
         self._rng.seed(self.seed)
         self._sequences.clear()
-        self._pending.clear()
-        self._previous.clear()
+        self.begin_epoch()
         self._imu_bias.clear()
         self._acceleration_bias.clear()
         for sensor_id, rng in self._bias_rng.items():

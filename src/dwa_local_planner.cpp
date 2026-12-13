@@ -163,7 +163,9 @@ DwaDecision DwaLocalPlanner::computeCommand(
     const autompc::Trajectory& trajectory,
     const autompc::Control& nominal_command,
     const DwaDynamicContext& dynamic_context) const {
-    if (trajectory.empty() || simulation_options_.dt <= 0.0 ||
+    if (!std::isfinite(dynamic_context.lateral_motion.velocity) ||
+        !std::isfinite(dynamic_context.lateral_motion.yaw_rate) ||
+        trajectory.empty() || simulation_options_.dt <= 0.0 ||
         options_.prediction_time <= 0.0 ||
         options_.dynamic_collision_samples <= 0) {
         return {};
@@ -208,7 +210,7 @@ DwaDecision DwaLocalPlanner::computeCommand(
             const autompc::Control candidate{velocity, steering_command};
             autompc::State predicted = state;
             RolloutSimulator simulator(state, simulation_options_.dt,
-                                       simulation_options_);
+                                       simulation_options_, dynamic_context.lateral_motion);
             simulator.setSteering(current_steering);
             bool collision_free = true;
             double candidate_clearance =

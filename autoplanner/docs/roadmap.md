@@ -74,6 +74,8 @@ integration surfaces.
   conversion contracts.
 - [x] Add deterministic cross-model tracking benchmarks and schema fields.
 - [x] Add a dynamic bicycle model after establishing cross-model baselines.
+- [x] Stabilize low-speed and reverse dynamics and carry lateral motion
+  into DWA and MPPI rollouts, including the aggregate command check.
 
 ## Phase 7: Simulation experiment tooling
 
@@ -110,8 +112,8 @@ integration surfaces.
 - [x] Add multi-scan unique-candidate confirmation, motion-consistent mode
   association, and a stationary-only EKF/health epoch adapter with old-packet
   rejection and caller-owned component reset contracts.
-- [ ] Integrate confirmed recovery into navigation with stationarity checks,
-  mapping/tracker/planner resets and a stopped recovery state machine.
+- [x] Integrate opt-in confirmed recovery into the sensor navigation runner
+  with stationarity checks, mapping/tracker/planner resets and timeout handling.
 - [ ] Expand noisy/partial-view localization comparisons and scalability benchmarks.
 - [x] Add multi-agent parameter sweeps, trace visualization, and collision
   validation tools.

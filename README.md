@@ -482,7 +482,6 @@ scans leave the estimator unchanged. `RelocalizationConfig` controls lattice
 spacing/headings, CPU budgets, mode clustering, ray-score cutoff, and ambiguity
 margin. Finite grid sampling and top-seed refinement can miss alternatives;
 scores are not probabilities, and one scan does not establish temporal stability.
-Global search is **not yet automatically connected** to the navigation runner.
 The ordinary local correction gate remains in force. This is not SLAM, AMCL,
 or a real-time global-search guarantee.
 
@@ -508,9 +507,32 @@ Tag each packet with its epoch at capture/enqueue. Route motion through
 `update_motion(packet, epoch_id=tag)` and check delayed scans through
 `accept_packet(scan, epoch_id=tag)` before other consumers; do not relabel old
 queued packets at arrival. After a switch, old tags and capture timestamps at
-or before the new boundary are rejected. External queues and components are
-still caller-owned; automatic navigation recovery is not wired in yet, and
-health must collect fresh observations before motion resumes.
+or before the new boundary are rejected. External queues and components
+remain caller-owned.
+
+The sensor navigation runner supports opt-in `--auto-relocalize` with scan
+matching and localization health enabled. A persistent match failure, stale
+map correction or excessive pose uncertainty triggers a stop. The runner
+suspends local corrections and mapping, waits for at least three fresh samples
+each from odometry and IMU indicating stationarity (0.06 m/s and 0.08 rad/s
+limits), then requires three unique, consistent global matches. This is a
+simulation heuristic. A biased gyro can prevent recovery, and repeated scenes
+can still fool a finite search.
+
+On confirmation the runner discards queued samples and motion deltas, keeps
+sensor sequence numbers and bias histories, and rebuilds the occupancy grid,
+tracker and planner from the known map. Control stays at zero until fresh
+local matches restore tracking and a new path exists. The entire attempt,
+including verification, has a `--recovery-timeout` of 10 simulated seconds by
+default. A timeout holds zero commands for the rest of the run. Inspect
+`recovery_transitions` and each trace row's `recovery` entry for the result.
+
+Run the end-to-end tests for a displaced initial estimate with delayed
+packets, ambiguous rooms and a persistent IMU rotation signal.
+
+```bash
+PYTHONPATH=build/python-build/python python robotnav/tests/test_navigation_recovery.py
+```
 
 ```bash
 PYTHONPATH=build/python-build/python \
@@ -630,6 +652,12 @@ effort, goal, and latency metrics.
 For a dynamic bicycle run in Python, select
 `SimulationConfig(execution_model="dynamic_bicycle")` and configure
 `front_axle`, `rear_axle`, `mass`, `yaw_inertia`, and cornering stiffnesses.
+
+The dynamic bicycle uses no-slip geometry up to 0.2 m/s and smoothly
+blends into an implicit linear tire update by 0.5 m/s in either direction.
+Both C++ pipelines pass lateral velocity and yaw rate to MPPI and DWA.
+Direct local planner callers can set `DynamicObstacleContext::lateral_motion`
+from `DynamicBicycleSimulator::lateralMotion()`. Omitted values default to zero.
 
 For a deterministic parameter sweep over mass, yaw inertia, and tire
 stiffness, use:
