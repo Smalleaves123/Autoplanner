@@ -54,6 +54,7 @@ add_library(robotnav_pipeline STATIC
     src/dynamic_navigation_pipeline.cpp
     src/local_planner_registry.cpp
     src/mppi_local_planner.cpp
+    src/mppi_residual.cpp
     src/navigation_pipeline.cpp
     src/navigation_trace.cpp
     src/obstacle_tracker.cpp
@@ -133,6 +134,14 @@ set_target_properties(custom_components_example PROPERTIES
 )
 
 if(BUILD_TESTS)
+    add_test(NAME test_learning_mppi
+             COMMAND navigation_pipeline_cli
+                     --scenario autoplanner/data/configs/learning_mppi.yaml
+                     --output-dir ${CMAKE_BINARY_DIR}/learning_mppi_example)
+    set_tests_properties(test_learning_mppi PROPERTIES
+                         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                         LABELS "example;integration"
+                         TIMEOUT 120)
     add_test(NAME test_mppi_benchmark
              COMMAND mppi_benchmark --iterations 3 --rollouts 16 --horizon 8)
     set_tests_properties(test_mppi_benchmark PROPERTIES
@@ -246,6 +255,12 @@ if(BUILD_TESTS AND BUILD_PYTHON_TESTS)
             robotnav_add_python_test(test_python_robotnav_navigation_recovery
                                      robotnav/tests/test_navigation_recovery.py)
             set_tests_properties(test_python_robotnav_navigation_recovery PROPERTIES
+                                 ENVIRONMENT
+                                 "PYTHONPATH=${CMAKE_BINARY_DIR}/python"
+                                 TIMEOUT 120)
+            robotnav_add_python_test(test_python_robotnav_mppi_residual
+                                     robotnav/tests/test_mppi_residual.py)
+            set_tests_properties(test_python_robotnav_mppi_residual PROPERTIES
                                  ENVIRONMENT
                                  "PYTHONPATH=${CMAKE_BINARY_DIR}/python"
                                  TIMEOUT 120)

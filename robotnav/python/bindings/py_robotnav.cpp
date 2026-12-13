@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -274,6 +275,18 @@ py::dict planCooperative(
 
 PYBIND11_MODULE(_robotnav, module) {
     module.doc() = "C++ dynamic navigation backend for the RobotNav Python API";
+
+    module.def("predict_mppi_residual", [](const std::string& path,
+            const std::vector<std::array<double, 4>>& inputs) {
+        const auto model = robotnav::MppiResidual::load(path);
+        std::vector<std::array<double, 2>> outputs;
+        outputs.reserve(inputs.size());
+        for (const auto& x : inputs) {
+            const auto delta = model->predict(x[0], x[1], {x[2], x[3]});
+            outputs.push_back({delta.velocity, delta.yaw_rate});
+        }
+        return outputs;
+    });
 
     py::class_<MovingObstacleSpec>(module, "MovingObstacle")
         .def(py::init<>())

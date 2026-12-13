@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 #include "robotnav/dynamic_obstacle_prediction.h"
@@ -37,9 +39,11 @@ autompc::TrajectoryPoint closestReference(
     return best;
 }
 
-autompc::State rolloutStep(RolloutSimulator& simulator,
-                           const autompc::Control& command) {
-    return simulator.step(command);
+autompc::SimulationOptions predictionOptions(autompc::SimulationOptions simulation,
+                                              double scale) {
+    simulation.front_cornering_stiffness *= scale;
+    simulation.rear_cornering_stiffness *= scale;
+    return simulation;
 }
 
 bool dynamicSegmentValid(const autompc::State& start,
@@ -97,13 +101,27 @@ double normalizedSquared(double value, double scale) {
 
 }  // namespace
 
+bool MppiOptions::validPrediction(const autompc::SimulationOptions& simulation) const {
+    if (!residual && prediction_stiffness_scale == 1.0) return true;
+    const auto nominal = predictionOptions(simulation, prediction_stiffness_scale);
+    return nominal.execution_model == "dynamic_bicycle" &&
+           prediction_stiffness_scale > 0.0 && std::isfinite(prediction_stiffness_scale) &&
+           std::isfinite(nominal.front_cornering_stiffness) &&
+           std::isfinite(nominal.rear_cornering_stiffness) &&
+           (!residual || (horizon > 0 && residual->compatible(nominal, prediction_time / horizon)));
+}
+
 MppiLocalPlanner::MppiLocalPlanner(
     const autoplanner::CollisionChecker& collision_checker,
     autompc::SimulationOptions simulation_options,
     MppiOptions options)
     : collision_checker_(collision_checker),
-      simulation_options_(simulation_options),
-      options_(options) {}
+      simulation_options_(predictionOptions(simulation_options, options.prediction_stiffness_scale)),
+      options_(options) {
+    if (!options.validPrediction(simulation_options)) {
+        throw std::invalid_argument("incompatible MPPI residual or prediction parameters");
+    }
+}
 
 MppiDecision MppiLocalPlanner::computeCommand(
     const autompc::State& state,
@@ -261,6 +279,11 @@ MppiDecision MppiLocalPlanner::computeCommand(
         RolloutSimulator simulator(state, prediction_dt, simulation_options_,
                                    dynamic_context.lateral_motion);
         simulator.setSteering(current_steering);
+        // Keep an independent nominal path for hard constraints. A learned
+        // correction must never turn a nominal collision into a feasible path.
+        std::optional<RolloutSimulator> nominal_simulator;
+        if (options_.residual) nominal_simulator.emplace(simulator);
+        autompc::State nominal_state = state;
         autompc::State predicted = state;
         autompc::Control previous = nominal;
         bool valid = true;
@@ -271,33 +294,34 @@ MppiDecision MppiLocalPlanner::computeCommand(
                 static_cast<std::size_t>(step)];
             if (step == 0) result.first_command = command;
 
-            const auto next = rolloutStep(simulator, command);
-            if (!collision_checker_.isPoseSegmentValid(
-                    {predicted.x, predicted.y, predicted.theta},
-                    {next.x, next.y, next.theta})) {
-                valid = false;
-                break;
-            }
-
-            double candidate_clearance =
-                std::numeric_limits<double>::infinity();
+            const auto next = simulator.step(command, options_.residual.get());
+            double candidate_clearance = std::numeric_limits<double>::infinity();
             double candidate_probability = 0.0;
-            const bool dynamic_valid = dynamicSegmentValid(
-                predicted, next, elapsed_seconds,
-                elapsed_seconds + prediction_dt, dynamic_context,
-                options_, candidate_clearance, candidate_probability);
+            auto segmentValid = [&](const autompc::State& from, const autompc::State& to) {
+                if (!collision_checker_.isPoseSegmentValid(
+                        {from.x, from.y, from.theta}, {to.x, to.y, to.theta})) {
+                    return false;
+                }
+                if (!dynamicSegmentValid(from, to, elapsed_seconds,
+                        elapsed_seconds + prediction_dt, dynamic_context,
+                        options_, candidate_clearance, candidate_probability)) {
+                    ++result.dynamic_collision_rejections;
+                    return false;
+                }
+                return true;
+            };
+            valid = segmentValid(predicted, next);
+            if (valid && nominal_simulator) {
+                const auto nominal_next = nominal_simulator->step(command);
+                valid = segmentValid(nominal_state, nominal_next);
+                nominal_state = nominal_next;
+            }
             result.maximum_collision_probability = std::max(
                 result.maximum_collision_probability,
                 candidate_probability);
-            if (!dynamic_valid) {
-                result.minimum_dynamic_clearance = std::min(
-                    result.minimum_dynamic_clearance, candidate_clearance);
-                valid = false;
-                ++result.dynamic_collision_rejections;
-                break;
-            }
             result.minimum_dynamic_clearance = std::min(
                 result.minimum_dynamic_clearance, candidate_clearance);
+            if (!valid) break;
 
             const auto reference = closestReference(trajectory, next);
             result.cost += options_.trajectory_weight *
@@ -414,17 +438,17 @@ MppiDecision MppiLocalPlanner::computeCommand(
     RolloutSimulator aggregate_simulator(
         state, prediction_dt, simulation_options_, dynamic_context.lateral_motion);
     aggregate_simulator.setSteering(current_steering);
-    const auto aggregated_next = rolloutStep(
-        aggregate_simulator, aggregated_command);
-    double aggregate_clearance = std::numeric_limits<double>::infinity();
-    double aggregate_probability = 0.0;
-    const bool aggregate_valid =
-        collision_checker_.isPoseSegmentValid(
-            {state.x, state.y, state.theta},
-            {aggregated_next.x, aggregated_next.y, aggregated_next.theta}) &&
-        dynamicSegmentValid(
-            state, aggregated_next, 0.0, prediction_dt, dynamic_context,
-            options_, aggregate_clearance, aggregate_probability);
+    auto aggregateValid = [&](RolloutSimulator simulator, const MppiResidual* model) {
+        const auto next = simulator.step(aggregated_command, model);
+        double clearance = std::numeric_limits<double>::infinity();
+        double probability = 0.0;
+        return collision_checker_.isPoseSegmentValid(
+            {state.x, state.y, state.theta}, {next.x, next.y, next.theta}) &&
+            dynamicSegmentValid(state, next, 0.0, prediction_dt, dynamic_context,
+                                options_, clearance, probability);
+    };
+    const bool aggregate_valid = aggregateValid(aggregate_simulator, nullptr) &&
+        (!options_.residual || aggregateValid(aggregate_simulator, options_.residual.get()));
     decision.command = aggregate_valid
         ? aggregated_command
         : best_first_command;

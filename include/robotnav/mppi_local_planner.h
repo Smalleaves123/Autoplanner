@@ -11,6 +11,7 @@
 #include "autoplanner/collision/collision_checker.h"
 #include "robotnav/dynamic_obstacle_context.h"
 #include "robotnav/rollout_simulator.h"
+#include "robotnav/mppi_residual.h"
 
 namespace robotnav {
 
@@ -39,6 +40,10 @@ struct MppiOptions {
     double sampling_adaptation_gain = 0.1;
     double minimum_noise_scale = 0.5;
     double maximum_noise_scale = 2.0;
+    double prediction_stiffness_scale = 1.0;
+    std::shared_ptr<const MppiResidual> residual;
+
+    bool validPrediction(const autompc::SimulationOptions& simulation) const;
 };
 
 struct MppiDecision {

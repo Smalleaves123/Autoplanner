@@ -978,7 +978,7 @@ candidate:
 
 For sampling-based model-predictive control, select the MPPI local planner.
 It samples Gaussian control sequences around the controller command, rolls
-each sequence through the kinematic bicycle model, scores path/heading/speed
+each sequence through the selected bicycle model, scores path/heading/speed
 tracking and control smoothness, and aggregates the first command with
 temperature-weighted costs. The zero-noise nominal sequence is always kept as
 a deterministic baseline; `--mppi-*` options expose the prediction horizon,
@@ -1083,6 +1083,68 @@ python autoplanner/scripts/run_navigation_pipeline.py \
 `navigation.png` beside `trace.csv`, `metrics.json`, and `summary.json`; the
 summary records `plot_png`. The legacy pipeline supports the same switch and
 also overlays its planner path and controller reference trajectory.
+
+### Learning-based MPPI
+
+The optional [residual model](autoplanner/data/models/mppi_residual_40.txt)
+corrects lateral velocity and yaw rate in dynamic bicycle predictions. Try the
+[turning scenario](autoplanner/data/configs/learning_mppi.yaml) from the
+repository root. The C++ runtime loads the weights once and runs inference
+without a Python interpreter.
+
+```bash
+cmake --preset release
+cmake --build --preset release --target navigation_pipeline_cli
+./build/release/apps/navigation_pipeline_cli \
+    --scenario autoplanner/data/configs/learning_mppi.yaml \
+    --output-dir build/learning_mppi/example
+```
+
+The example sets both tire stiffnesses to 40 on the simulated vehicle.
+`local_planner.mppi.prediction_stiffness_scale: 2.0` makes the planner assume
+80. Removing only `local_planner.mppi.residual_model` gives the same mismatched
+physical baseline. Removing both settings restores the original matched
+physics. Both navigation CLIs read these settings from the scenario file.
+Relative model paths resolve from the working directory.
+
+To train from scratch, build the Python bindings with NumPy and pybind11
+available in the same environment. The training script fits an antisymmetric
+4-16-2 tanh network with Adam on 10,000 simulated transitions. It exports
+`residual.txt`, checks C++ predictions against NumPy on 2,000 transitions
+from independent episodes and writes both RMSEs to `training.json`.
+
+```bash
+cmake --preset python -DPython3_EXECUTABLE="$(command -v python3)"
+cmake --build --preset python
+PYTHONPATH=build/python-build/python python3 autoplanner/scripts/train_mppi_residual.py
+python3 autoplanner/scripts/benchmark_mppi_residual.py \
+    --binary build/python-build/apps/navigation_pipeline_cli
+```
+
+The benchmark runs three routes and three seeds with the nominal, learned
+and matched models. It saves scenarios, traces and metrics under
+`build/learning_mppi/steps_1200/`. In `summary.json` each run with a trace
+has equal weight, including partial runs. Read successes and individual
+outcomes in `comparison.json` alongside the mean errors. The error is the
+pipeline's distance to a sampled reference point. A short failed trace can
+have a small error. Use `--max-steps 650` to reproduce the shorter budget.
+
+The model uses actuator-limited next speed and steering plus the previous
+lateral velocity and yaw rate. It applies bounded corrections to the
+midpoint pose and carries the updated motion into the next prediction.
+Outside the supported ranges (speed 0.5–2 m/s, steering within ±0.7 rad,
+lateral velocity within ±1 m/s, yaw rate within ±2 rad/s), the correction
+is zero. The planner checks the nominal and corrected segments against
+static and predicted obstacles for each sample and for the first weighted
+command. The execution simulator remains unchanged.
+
+The model file starts with `ROBOTNAV_MPPI_RESIDUAL_V1`, followed by the
+prediction step, axle lengths, mass, yaw inertia and nominal front/rear
+stiffnesses. Each of 16 rows contains four input weights, a bias and two
+output weights. The loader rejects malformed data. Planning requires the
+matching nominal vehicle and prediction step (0.05 s for this checkpoint).
+The checkpoint covers synthetic tire mismatch only. Evaluate other vehicles,
+sensor errors and terrain separately before drawing conclusions about transfer.
 
 ### Dynamic replanning
 

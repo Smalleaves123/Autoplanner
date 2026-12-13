@@ -5,6 +5,7 @@
 
 #include "autompc/simulation/dynamic_bicycle.h"
 #include "autompc/simulation/kinematic_bicycle.h"
+#include "robotnav/mppi_residual.h"
 
 namespace robotnav {
 
@@ -31,7 +32,28 @@ public:
         }, simulator_);
     }
 
-    autompc::State step(const autompc::Control& command) {
+    autompc::State step(const autompc::Control& command,
+                        const MppiResidual* residual = nullptr) {
+        if (residual) {
+            auto& bicycle = std::get<autompc::DynamicBicycleSimulator>(simulator_);
+            const auto previous = bicycle.lateralMotion();
+            const double heading = bicycle.state().theta;
+            auto next = bicycle.step(command);
+            const double steering = bicycle.steering();
+            const auto delta = residual->predict(next.v, steering, previous);
+            // Correct the midpoint integral and carry the corrected hidden
+            // state into the next prediction. Actuator limits stay physical.
+            const double half_dt = 0.5 * bicycle.options().dt;
+            next.x -= std::sin(heading) * delta.velocity * half_dt;
+            next.y += std::cos(heading) * delta.velocity * half_dt;
+            next.theta += delta.yaw_rate * half_dt;
+            next.theta = std::atan2(std::sin(next.theta), std::cos(next.theta));
+            bicycle = autompc::DynamicBicycleSimulator(next, bicycle.options(),
+                {bicycle.lateralVelocity() + delta.velocity,
+                 bicycle.yawRate() + delta.yaw_rate});
+            bicycle.setSteering(steering);
+            return next;
+        }
         auto state = std::visit(
             [&command](auto& simulator) { return simulator.step(command); },
             simulator_);

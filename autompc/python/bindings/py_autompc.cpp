@@ -108,6 +108,13 @@ PYBIND11_MODULE(_autompc, m) {
     py::class_<DynamicBicycleSimulator>(m, "DynamicBicycleSimulator")
         .def(py::init<const State&, DynamicBicycleOptions>(),
              py::arg("initial"), py::arg("options") = DynamicBicycleOptions{})
+        .def(py::init([](const State& state, DynamicBicycleOptions options,
+                         double steering, double lateral_velocity, double yaw_rate) {
+            DynamicBicycleSimulator simulator(state, options, {lateral_velocity, yaw_rate});
+            simulator.setSteering(steering);
+            return simulator;
+        }), py::arg("initial"), py::arg("options"), py::arg("steering"),
+            py::arg("lateral_velocity"), py::arg("yaw_rate"))
         .def("step", &DynamicBicycleSimulator::step)
         .def("reset", &DynamicBicycleSimulator::reset)
         .def_property_readonly("state", &DynamicBicycleSimulator::state,

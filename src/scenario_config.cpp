@@ -1,5 +1,7 @@
 #include "robotnav/scenario_config.h"
 
+#include <stdexcept>
+
 #include "autoplanner/io/config_loader.h"
 
 namespace robotnav {
@@ -175,6 +177,15 @@ bool loadScenarioConfig(const std::string& file_path,
         "local_planner.dwa.dynamic_collision_samples",
         pipeline.dwa_options.dynamic_collision_samples);
 
+    pipeline.mppi_options.prediction_stiffness_scale = loader.getDouble(
+        "local_planner.mppi.prediction_stiffness_scale", 1.0);
+    const auto residual_path = loader.getString("local_planner.mppi.residual_model", "");
+    try {
+        pipeline.mppi_options.residual = residual_path.empty()
+            ? nullptr : MppiResidual::load(residual_path);
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
     pipeline.mppi_options.prediction_time = loader.getDouble(
         "local_planner.mppi.prediction_time",
         pipeline.mppi_options.prediction_time);

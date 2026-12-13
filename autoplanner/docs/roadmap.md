@@ -126,11 +126,20 @@ integration surfaces.
 - [x] Build a replayable perception-to-prediction-to-planning closed-loop
   scenario runner.
 
+## Learning-based MPPI
+
+- [x] Train a bounded neural residual on paired dynamic bicycle transitions.
+- [x] Check native inference against held-out NumPy predictions and compare
+  nominal, corrected and matched MPPI on the same navigation tasks.
+- [x] Preserve nominal and learned collision checks in sampled trajectories
+  and first-command aggregation.
+- [ ] Evaluate generalization across vehicle parameters and measurement noise.
+- [ ] Measure multi-step prediction drift and reduce inference overhead.
+
 ## Later research tracks
 
 - Semantic and multi-resolution costmaps.
 - Multi-modal learned obstacle prediction with classical safety supervision.
-- Residual dynamics learning for MPPI.
 - Anytime and risk-bounded kinodynamic planning.
 - Conflict-based multi-agent planning with bounded suboptimality (ECBS).
 

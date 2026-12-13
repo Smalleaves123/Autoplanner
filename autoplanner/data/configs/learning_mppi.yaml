@@ -1,0 +1,36 @@
+map:
+  path: autoplanner/data/maps/simple_50x50.txt
+start:
+  x: 2
+  y: 2
+goal:
+  x: 24
+  y: 4
+planner:
+  name: astar
+controller:
+  name: stanley
+smoothing:
+  name: shortcut
+pipeline:
+  max_steps: 1200
+trajectory:
+  sample_spacing: 0.25
+  target_velocity: 1.5
+simulation:
+  execution_model: dynamic_bicycle
+  dt: 0.05
+  front_cornering_stiffness: 40.0
+  rear_cornering_stiffness: 40.0
+safety:
+  goal_tolerance: 0.75
+  enforce_collision: true
+local_planner:
+  name: mppi
+  mppi:
+    rollouts: 32
+    horizon: 20
+    prediction_time: 1.0
+    random_seed: 7
+    prediction_stiffness_scale: 2.0
+    residual_model: autoplanner/data/models/mppi_residual_40.txt

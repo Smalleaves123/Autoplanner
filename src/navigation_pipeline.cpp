@@ -526,6 +526,12 @@ PipelineResult NavigationPipeline::run(
         config.dynamic_bicycle_options.front_cornering_stiffness;
     simulation_options.rear_cornering_stiffness =
         config.dynamic_bicycle_options.rear_cornering_stiffness;
+    result.metrics.mppi_residual_enabled = config.mppi_options.residual != nullptr;
+    if ((config.mppi_options.residual && config.local_planner != "mppi") ||
+        !config.mppi_options.validPrediction(simulation_options)) {
+        return fail(StatusCode::InvalidConfiguration,
+                    "MPPI prediction requires matching vehicle, timestep and local planner");
+    }
     RuntimeSimulator simulator = config.execution_model == "dynamic_bicycle"
         ? RuntimeSimulator(autompc::DynamicBicycleSimulator(
               state, dynamicOptionsFor(config, simulation_options.allow_reverse)))
@@ -723,6 +729,8 @@ bool savePipelineMetricsJson(const PipelineResult& result,
            << result.metrics.local_planner_rollouts << ",\n"
            << "  \"local_planner_warm_start_count\": "
            << result.metrics.local_planner_warm_start_count << ",\n"
+           << "  \"mppi_residual_enabled\": "
+           << (result.metrics.mppi_residual_enabled ? "true" : "false") << ",\n"
            << "  \"mppi_diagnostic_count\": "
            << result.metrics.mppi_diagnostic_count << ",\n"
            << "  \"mean_mppi_effective_sample_size\": ";
