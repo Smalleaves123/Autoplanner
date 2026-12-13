@@ -133,8 +133,11 @@ integration surfaces.
   nominal, corrected and matched MPPI on the same navigation tasks.
 - [x] Preserve nominal and learned collision checks in sampled trajectories
   and first-command aggregation.
-- [ ] Evaluate generalization across vehicle parameters and measurement noise.
-- [ ] Measure multi-step prediction drift and reduce inference overhead.
+- [x] Evaluate generalization across vehicle parameters and measurement noise.
+- [x] Measure multi-step prediction drift and skip the second rollout when
+  recent prediction comparisons favor nominal physics.
+- [ ] Improve sharp-turn completion under model mismatch and test closed-loop
+  behavior with delayed, noisy pose observations.
 
 ## Later research tracks
 

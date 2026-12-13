@@ -1121,8 +1121,8 @@ python3 autoplanner/scripts/benchmark_mppi_residual.py \
     --binary build/python-build/apps/navigation_pipeline_cli
 ```
 
-The benchmark runs three routes and three seeds with the nominal, learned
-and matched models. It saves scenarios, traces and metrics under
+The benchmark runs three routes and three seeds with nominal physics,
+fixed residual, adaptive residual and matched physics. It saves scenarios, traces and metrics under
 `build/learning_mppi/steps_1200/`. In `summary.json` each run with a trace
 has equal weight, including partial runs. Read successes and individual
 outcomes in `comparison.json` alongside the mean errors. The error is the
@@ -1145,6 +1145,53 @@ output weights. The loader rejects malformed data. Planning requires the
 matching nominal vehicle and prediction step (0.05 s for this checkpoint).
 The checkpoint covers synthetic tire mismatch only. Evaluate other vehicles,
 sensor errors and terrain separately before drawing conclusions about transfer.
+
+### Online residual weighting and transfer tests
+
+Set `local_planner.mppi.adaptive_residual: true` in the example scenario
+to estimate a scalar correction weight online. Both navigation pipelines
+support this option. It requires a model compatible with the execution
+and prediction timesteps. The default keeps the fixed network unchanged.
+
+The monitor replays each executed command in two predictors initialized
+from the same observation. Every ten steps it compares their endpoint
+positions and wrapped headings to the observed pose. It fits a scalar by
+least squares over the latest six blocks, converting heading to distance
+with the wheelbase. The estimate is limited to [0, 1]. The monitor uses
+zero during the first three blocks, when the predictions are nearly
+identical or when the estimate fails to exceed both 0.1 and 1.5 estimated
+standard errors. These thresholds are heuristics. Network weights stay
+fixed. Predictions use only prior observations.
+
+At zero weight MPPI skips the extra candidate rollout. At positive weights
+both nominal and weighted paths must pass the collision checks. The metrics
+include `mean_mppi_residual_weight`, `mppi_residual_cycles` and
+`mppi_residual_fallback_cycles`. These count planner decisions, independent
+of the per-step model input limits. The monitor's update time is included
+in `local_planner_time_ms`.
+
+Run these commands after building the bindings and training as above.
+
+```bash
+PYTHONPATH=build/python-build/python python3 autoplanner/scripts/evaluate_mppi_transfer.py \
+    --model build/learning_mppi/residual.txt
+python3 autoplanner/scripts/benchmark_mppi_residual.py \
+    --binary build/python-build/apps/navigation_pipeline_cli \
+    --plant-stiffness 40 60 80 120
+```
+
+The first script writes `transfer.json` with position and heading errors
+at 1, 5, 10, 20 and 40 steps for seven simulated vehicles and three noise
+levels. Each 40-step forecast fixes its initial weight before observing
+the future trajectory. The second script runs closed-loop trials without
+observation noise and writes per-stiffness and combined summaries under
+`steps_1200/`. The nominal predictor uses the training metadata across
+all trials. Only the matched baseline uses the execution stiffness directly.
+
+For point robots the grid checker visits every cell traversed by a line
+segment, including short corner intersections. The supervisor checks
+the segment between successive tracking states as well as its endpoint.
+These checks can change outcomes relative to older sampled-grid runs.
 
 ### Dynamic replanning
 

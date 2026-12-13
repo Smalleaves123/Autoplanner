@@ -13,6 +13,7 @@ public:
 
     bool isStateValid(const Point2d& p) const override;
     bool isSegmentValid(const Point2d& p1, const Point2d& p2) const override;
+    bool isPoseSegmentValid(const Pose2d& a, const Pose2d& b) const override;
     bool isPathValid(const std::vector<Point2d>& path) const override;
 
 private:

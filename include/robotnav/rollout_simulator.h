@@ -33,14 +33,17 @@ public:
     }
 
     autompc::State step(const autompc::Control& command,
-                        const MppiResidual* residual = nullptr) {
-        if (residual) {
+                        const MppiResidual* residual = nullptr,
+                        double weight = 1.0) {
+        if (residual && weight > 0.0 && weight <= 1.0) {
             auto& bicycle = std::get<autompc::DynamicBicycleSimulator>(simulator_);
             const auto previous = bicycle.lateralMotion();
             const double heading = bicycle.state().theta;
             auto next = bicycle.step(command);
             const double steering = bicycle.steering();
-            const auto delta = residual->predict(next.v, steering, previous);
+            auto delta = residual->predict(next.v, steering, previous);
+            delta.velocity *= weight;
+            delta.yaw_rate *= weight;
             // Correct the midpoint integral and carry the corrected hidden
             // state into the next prediction. Actuator limits stay physical.
             const double half_dt = 0.5 * bicycle.options().dt;

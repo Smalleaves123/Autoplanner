@@ -34,3 +34,4 @@ local_planner:
     random_seed: 7
     prediction_stiffness_scale: 2.0
     residual_model: autoplanner/data/models/mppi_residual_40.txt
+    adaptive_residual: false  # Set true to estimate the correction weight online.

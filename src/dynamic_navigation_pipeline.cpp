@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <variant>
 
 #include "autompc/simulation/dynamic_bicycle.h"
@@ -29,9 +30,7 @@
 namespace robotnav {
 namespace {
 
-using RuntimeSimulator = std::variant<
-    autompc::KinematicBicycleSimulator,
-    autompc::DynamicBicycleSimulator>;
+using RuntimeSimulator = BicycleSimulator;
 
 autompc::DynamicBicycleOptions dynamicOptionsFor(
     const PipelineConfig& config) {
@@ -65,12 +64,6 @@ bool validDynamicOptions(const autompc::DynamicBicycleOptions& options) {
 
 double simulatorSteering(const RuntimeSimulator& simulator) {
     return std::visit([](const auto& value) { return value.steering(); },
-                      simulator);
-}
-
-autompc::State simulatorStep(RuntimeSimulator& simulator,
-                              const autompc::Control& command) {
-    return std::visit([&](auto& value) { return value.step(command); },
                       simulator);
 }
 
@@ -675,6 +668,17 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
         return fail(StatusCode::InvalidConfiguration,
                     "MPPI prediction requires matching vehicle, timestep and local planner");
     }
+    std::optional<MppiResidualMonitor> monitor;
+    if (config.pipeline.adaptive_mppi_residual) {
+        const auto& mppi = config.pipeline.mppi_options;
+        const auto nominal = mppi.predictionOptions(rollout_options);
+        if (!mppi.residual || !mppi.residual->compatible(nominal, nominal.dt)) {
+            return fail(StatusCode::InvalidConfiguration,
+                        "adaptive residual requires a model matching the execution timestep");
+        }
+        monitor.emplace(nominal, mppi.residual);
+        result.metrics.mppi_residual_usage.adaptive = true;
+    }
     auto rebuildRuntimeSafety = [&]() {
         supervisor.reset();
         local_planner.reset();
@@ -947,7 +951,8 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
                          result.metrics.steps < config.pipeline.max_steps;
                          ++stop) {
                         const autompc::Control command{0.0, 0.0};
-                        state = simulatorStep(simulator, command);
+                        state = executeBicycleStep(simulator, command, monitor,
+                                                   result.metrics.local_planner_time_ms);
                         appendSample(frame, stop, command, false, obstacle,
                                      dstar_ms, astar_ms,
                                      std::numeric_limits<double>::quiet_NaN(),
@@ -967,7 +972,8 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
                      result.metrics.steps < config.pipeline.max_steps;
                      ++stop) {
                     const autompc::Control command{0.0, 0.0};
-                    state = simulatorStep(simulator, command);
+                    state = executeBicycleStep(simulator, command, monitor,
+                                               result.metrics.local_planner_time_ms);
                     appendSample(frame, stop, command, false, obstacle,
                                  dstar_ms, astar_ms,
                                  std::numeric_limits<double>::quiet_NaN(),
@@ -984,6 +990,20 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
 
             consecutive_replanning_failures = 0;
             if (dstar_result.success) current_path = dstar_result.path;
+            // Integer grid vertices lie on cell boundaries for the point
+            // checker. Give the shortcut smoother interior targets on a
+            // detour, preserving the requested endpoints and timed paths.
+            if (!use_space_time_astar && config.pipeline.footprint == "point" &&
+                config.pipeline.smoother == "shortcut" && current_path.size() > 2) {
+                auto centered = current_path;
+                for (std::size_t i = 1; i + 1 < centered.size(); ++i) {
+                    centered[i].x = std::floor(centered[i].x) + 0.5;
+                    centered[i].y = std::floor(centered[i].y) + 0.5;
+                }
+                if (geometry.checker->isPathValid(centered)) {
+                    current_path = std::move(centered);
+                }
+            }
             if (!preparePath(dynamic_map, config.pipeline,
                              max_trajectory_curvature, geometry,
                              current_path, error)) {
@@ -1022,12 +1042,16 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
             autompc::Control command = controller->compute(
                 state, trajectory, reference);
             if (local_planner) {
-                const DynamicObstacleContext dynamic_context{
+                DynamicObstacleContext dynamic_context{
                     &config.moving_obstacles,
                     frame,
                     frame_period_seconds,
                     geometry.circumscribed_radius + local_dynamic_margin,
                     time, lateralMotionOf(simulator)};
+                if (result.metrics.mppi_residual_enabled) {
+                    dynamic_context.residual_weight = result.metrics.mppi_residual_usage.record(
+                        monitor ? monitor->weight() : 1.0);
+                }
                 const auto local_planner_begin = std::chrono::steady_clock::now();
                 const auto decision = local_planner->computeCommand(
                     state, simulatorSteering(simulator), trajectory, command,
@@ -1103,8 +1127,10 @@ DynamicPipelineResult DynamicNavigationPipeline::run(
                 std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - control_begin).count();
             compute_latency_samples.push_back(compute_latency_ms);
-            state = simulatorStep(simulator, command);
-            const auto state_check = supervisor->validateState(state);
+            const auto previous_state = state;
+            state = executeBicycleStep(simulator, command, monitor,
+                                       result.metrics.local_planner_time_ms);
+            const auto state_check = supervisor->validateTransition(previous_state, state);
             const double dynamic_frame = predictionFrameAtTime(
                 time + config.pipeline.simulation_options.dt,
                 frame_period_seconds);
@@ -1237,6 +1263,14 @@ bool saveDynamicMetricsJson(const DynamicPipelineResult& result,
            << result.metrics.local_planner_warm_start_count << ",\n"
            << "  \"mppi_residual_enabled\": "
            << (result.metrics.mppi_residual_enabled ? "true" : "false") << ",\n"
+           << "  \"mppi_adaptive_residual\": "
+           << (result.metrics.mppi_residual_usage.adaptive ? "true" : "false") << ",\n"
+           << "  \"mppi_residual_cycles\": "
+           << result.metrics.mppi_residual_usage.cycles << ",\n"
+           << "  \"mppi_residual_fallback_cycles\": "
+           << result.metrics.mppi_residual_usage.fallback_cycles << ",\n"
+           << "  \"mean_mppi_residual_weight\": "
+           << result.metrics.mppi_residual_usage.mean_weight << ",\n"
            << "  \"mppi_diagnostic_count\": "
            << result.metrics.mppi_diagnostic_count << ",\n"
            << "  \"mean_mppi_effective_sample_size\": ";

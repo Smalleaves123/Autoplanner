@@ -34,6 +34,7 @@ struct DynamicObstacleContext {
 
     // Initial ego motion for dynamic bicycle rollouts.
     autompc::LateralMotion lateral_motion{};
+    double residual_weight = 1.0;
 
     double predictionFrameAfter(double rollout_seconds) const noexcept {
         if (!std::isfinite(rollout_seconds)) {

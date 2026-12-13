@@ -39,13 +39,6 @@ autompc::TrajectoryPoint closestReference(
     return best;
 }
 
-autompc::SimulationOptions predictionOptions(autompc::SimulationOptions simulation,
-                                              double scale) {
-    simulation.front_cornering_stiffness *= scale;
-    simulation.rear_cornering_stiffness *= scale;
-    return simulation;
-}
-
 bool dynamicSegmentValid(const autompc::State& start,
                          const autompc::State& end,
                          double start_seconds,
@@ -101,9 +94,16 @@ double normalizedSquared(double value, double scale) {
 
 }  // namespace
 
+autompc::SimulationOptions MppiOptions::predictionOptions(
+    autompc::SimulationOptions simulation) const {
+    simulation.front_cornering_stiffness *= prediction_stiffness_scale;
+    simulation.rear_cornering_stiffness *= prediction_stiffness_scale;
+    return simulation;
+}
+
 bool MppiOptions::validPrediction(const autompc::SimulationOptions& simulation) const {
     if (!residual && prediction_stiffness_scale == 1.0) return true;
-    const auto nominal = predictionOptions(simulation, prediction_stiffness_scale);
+    const auto nominal = predictionOptions(simulation);
     return nominal.execution_model == "dynamic_bicycle" &&
            prediction_stiffness_scale > 0.0 && std::isfinite(prediction_stiffness_scale) &&
            std::isfinite(nominal.front_cornering_stiffness) &&
@@ -116,7 +116,7 @@ MppiLocalPlanner::MppiLocalPlanner(
     autompc::SimulationOptions simulation_options,
     MppiOptions options)
     : collision_checker_(collision_checker),
-      simulation_options_(predictionOptions(simulation_options, options.prediction_stiffness_scale)),
+      simulation_options_(options.predictionOptions(simulation_options)),
       options_(options) {
     if (!options.validPrediction(simulation_options)) {
         throw std::invalid_argument("incompatible MPPI residual or prediction parameters");
@@ -133,7 +133,11 @@ MppiDecision MppiLocalPlanner::computeCommand(
     decision.score = std::numeric_limits<double>::max();
     decision.minimum_dynamic_clearance =
         std::numeric_limits<double>::infinity();
-    if (!std::isfinite(dynamic_context.lateral_motion.velocity) ||
+    const double residual_weight = dynamic_context.residual_weight;
+    const auto* residual = residual_weight > 0.0 ? options_.residual.get() : nullptr;
+    if (!std::isfinite(residual_weight) ||
+        residual_weight < 0.0 || residual_weight > 1.0 ||
+        !std::isfinite(dynamic_context.lateral_motion.velocity) ||
         !std::isfinite(dynamic_context.lateral_motion.yaw_rate) ||
         trajectory.empty() ||
         !std::isfinite(simulation_options_.dt) ||
@@ -282,7 +286,7 @@ MppiDecision MppiLocalPlanner::computeCommand(
         // Keep an independent nominal path for hard constraints. A learned
         // correction must never turn a nominal collision into a feasible path.
         std::optional<RolloutSimulator> nominal_simulator;
-        if (options_.residual) nominal_simulator.emplace(simulator);
+        if (residual) nominal_simulator.emplace(simulator);
         autompc::State nominal_state = state;
         autompc::State predicted = state;
         autompc::Control previous = nominal;
@@ -294,7 +298,7 @@ MppiDecision MppiLocalPlanner::computeCommand(
                 static_cast<std::size_t>(step)];
             if (step == 0) result.first_command = command;
 
-            const auto next = simulator.step(command, options_.residual.get());
+            const auto next = simulator.step(command, residual, residual_weight);
             double candidate_clearance = std::numeric_limits<double>::infinity();
             double candidate_probability = 0.0;
             auto segmentValid = [&](const autompc::State& from, const autompc::State& to) {
@@ -439,7 +443,7 @@ MppiDecision MppiLocalPlanner::computeCommand(
         state, prediction_dt, simulation_options_, dynamic_context.lateral_motion);
     aggregate_simulator.setSteering(current_steering);
     auto aggregateValid = [&](RolloutSimulator simulator, const MppiResidual* model) {
-        const auto next = simulator.step(aggregated_command, model);
+        const auto next = simulator.step(aggregated_command, model, residual_weight);
         double clearance = std::numeric_limits<double>::infinity();
         double probability = 0.0;
         return collision_checker_.isPoseSegmentValid(
@@ -448,7 +452,7 @@ MppiDecision MppiLocalPlanner::computeCommand(
                                 options_, clearance, probability);
     };
     const bool aggregate_valid = aggregateValid(aggregate_simulator, nullptr) &&
-        (!options_.residual || aggregateValid(aggregate_simulator, options_.residual.get()));
+        (!residual || aggregateValid(aggregate_simulator, residual));
     decision.command = aggregate_valid
         ? aggregated_command
         : best_first_command;

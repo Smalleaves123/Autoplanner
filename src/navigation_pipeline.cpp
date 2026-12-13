@@ -23,9 +23,7 @@
 namespace robotnav {
 namespace {
 
-using RuntimeSimulator = std::variant<
-    autompc::KinematicBicycleSimulator,
-    autompc::DynamicBicycleSimulator>;
+using RuntimeSimulator = BicycleSimulator;
 
 autompc::DynamicBicycleOptions dynamicOptionsFor(
     const PipelineConfig& config, bool allow_reverse) {
@@ -59,12 +57,6 @@ bool validDynamicOptions(const autompc::DynamicBicycleOptions& options) {
 
 double simulatorSteering(const RuntimeSimulator& simulator) {
     return std::visit([](const auto& value) { return value.steering(); },
-                      simulator);
-}
-
-autompc::State simulatorStep(RuntimeSimulator& simulator,
-                              const autompc::Control& command) {
-    return std::visit([&](auto& value) { return value.step(command); },
                       simulator);
 }
 
@@ -172,6 +164,31 @@ bool trajectoryIsCollisionFree(
     return true;
 }
 
+void summarizeTrace(PipelineResult& result) {
+    const auto& samples = result.trace.samples();
+    if (!samples.empty()) {
+        double sum_cross_track = 0.0;
+        double sum_heading = 0.0;
+        for (const auto& sample : samples) {
+            result.metrics.max_cross_track_error = std::max(
+                result.metrics.max_cross_track_error,
+                sample.cross_track_error);
+            result.metrics.max_heading_error = std::max(
+                result.metrics.max_heading_error, sample.heading_error);
+            sum_cross_track += sample.cross_track_error;
+            sum_heading += sample.heading_error;
+        }
+        result.metrics.mean_cross_track_error =
+            sum_cross_track / static_cast<double>(samples.size());
+        result.metrics.mean_heading_error =
+            sum_heading / static_cast<double>(samples.size());
+        result.metrics.goal_distance = std::hypot(
+            samples.back().state.x - result.trajectory.back().x,
+            samples.back().state.y - result.trajectory.back().y);
+    }
+    result.metrics.steps = result.trace.size();
+}
+
 }  // namespace
 
 PipelineResult NavigationPipeline::run(
@@ -187,6 +204,8 @@ PipelineResult NavigationPipeline::run(
 
     auto fail = [&result](StatusCode status, const std::string& message) {
         result.metrics.status = status;
+        if (status == StatusCode::Collision) result.metrics.collision_free = false;
+        if (result.trace.size() != 0) summarizeTrace(result);
         result.message = message;
         return result;
     };
@@ -532,6 +551,17 @@ PipelineResult NavigationPipeline::run(
         return fail(StatusCode::InvalidConfiguration,
                     "MPPI prediction requires matching vehicle, timestep and local planner");
     }
+    std::optional<MppiResidualMonitor> monitor;
+    if (config.adaptive_mppi_residual) {
+        const auto& mppi = config.mppi_options;
+        const auto nominal = mppi.predictionOptions(simulation_options);
+        if (!mppi.residual || !mppi.residual->compatible(nominal, nominal.dt)) {
+            return fail(StatusCode::InvalidConfiguration,
+                        "adaptive residual requires a model matching the execution timestep");
+        }
+        monitor.emplace(nominal, mppi.residual);
+        result.metrics.mppi_residual_usage.adaptive = true;
+    }
     RuntimeSimulator simulator = config.execution_model == "dynamic_bicycle"
         ? RuntimeSimulator(autompc::DynamicBicycleSimulator(
               state, dynamicOptionsFor(config, simulation_options.allow_reverse)))
@@ -570,6 +600,10 @@ PipelineResult NavigationPipeline::run(
             const auto local_planner_begin = std::chrono::steady_clock::now();
             DynamicObstacleContext context;
             context.lateral_motion = lateralMotionOf(simulator);
+            if (result.metrics.mppi_residual_enabled) {
+                context.residual_weight = result.metrics.mppi_residual_usage.record(
+                    monitor ? monitor->weight() : 1.0);
+            }
             const auto decision = local_planner->computeCommand(
                 state, simulatorSteering(simulator), result.trajectory, command, context);
             result.metrics.local_planner_time_ms +=
@@ -637,8 +671,10 @@ PipelineResult NavigationPipeline::run(
             return fail(command_decision.status, command_decision.message);
         }
 
-        state = simulatorStep(simulator, command);
-        const auto state_decision = supervisor.validateState(state);
+        const auto previous_state = state;
+        state = executeBicycleStep(simulator, command, monitor,
+                                   result.metrics.local_planner_time_ms);
+        const auto state_decision = supervisor.validateTransition(previous_state, state);
         const double cross_track = crossTrackError(state, reference);
         const double heading = headingError(state, reference);
         result.trace.append({
@@ -661,34 +697,12 @@ PipelineResult NavigationPipeline::run(
         }
     }
 
-    const auto& samples = result.trace.samples();
-    if (!samples.empty()) {
-        double sum_cross_track = 0.0;
-        double sum_heading = 0.0;
-        for (const auto& sample : samples) {
-            result.metrics.max_cross_track_error = std::max(
-                result.metrics.max_cross_track_error,
-                sample.cross_track_error);
-            result.metrics.max_heading_error = std::max(
-                result.metrics.max_heading_error, sample.heading_error);
-            sum_cross_track += sample.cross_track_error;
-            sum_heading += sample.heading_error;
-        }
-        result.metrics.mean_cross_track_error =
-            sum_cross_track / static_cast<double>(samples.size());
-        result.metrics.mean_heading_error =
-            sum_heading / static_cast<double>(samples.size());
-        result.metrics.goal_distance = std::hypot(
-            samples.back().state.x - result.trajectory.back().x,
-            samples.back().state.y - result.trajectory.back().y);
-    }
-    result.metrics.steps = result.trace.size();
-
     if (!result.metrics.goal_reached) {
         return fail(StatusCode::Timeout,
                     "pipeline reached the step limit before the goal");
     }
 
+    summarizeTrace(result);
     result.metrics.status = StatusCode::Success;
     result.message = "navigation pipeline completed";
     return result;
@@ -731,6 +745,14 @@ bool savePipelineMetricsJson(const PipelineResult& result,
            << result.metrics.local_planner_warm_start_count << ",\n"
            << "  \"mppi_residual_enabled\": "
            << (result.metrics.mppi_residual_enabled ? "true" : "false") << ",\n"
+           << "  \"mppi_adaptive_residual\": "
+           << (result.metrics.mppi_residual_usage.adaptive ? "true" : "false") << ",\n"
+           << "  \"mppi_residual_cycles\": "
+           << result.metrics.mppi_residual_usage.cycles << ",\n"
+           << "  \"mppi_residual_fallback_cycles\": "
+           << result.metrics.mppi_residual_usage.fallback_cycles << ",\n"
+           << "  \"mean_mppi_residual_weight\": "
+           << result.metrics.mppi_residual_usage.mean_weight << ",\n"
            << "  \"mppi_diagnostic_count\": "
            << result.metrics.mppi_diagnostic_count << ",\n"
            << "  \"mean_mppi_effective_sample_size\": ";

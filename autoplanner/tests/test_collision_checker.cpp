@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <string>
 
 #include "autoplanner/collision/grid_collision_checker.h"
@@ -43,6 +44,22 @@ TEST_F(CollisionCheckerTest, GridCheckerSegmentValid) {
 
     // Segment crossing obstacle.
     EXPECT_FALSE(checker.isSegmentValid(Point2d{0.0, 0.0}, Point2d{10.0, 10.0}));
+}
+
+TEST_F(CollisionCheckerTest, DetectsShortCornerCrossingsInBothDirections) {
+    GridCollisionChecker checker(map_);
+    const Point2d a{14.96549, 19.96544}, b{15.01928, 20.00003};
+    ASSERT_TRUE(checker.isStateValid(a));
+    ASSERT_TRUE(checker.isStateValid(b));
+    EXPECT_FALSE(checker.isSegmentValid(a, b));
+    EXPECT_FALSE(checker.isSegmentValid(b, a));
+    EXPECT_FALSE(checker.isPoseSegmentValid({a.x, a.y, 0}, {b.x, b.y, 1}));
+    EXPECT_TRUE(checker.isSegmentValid({14.9, 19.95}, {15.0, 20.0}));
+    EXPECT_TRUE(checker.isSegmentValid({15.0, 20.0}, {14.9, 19.95}));
+    EXPECT_TRUE(checker.isSegmentValid({14, 19}, {14, 19}));
+    EXPECT_TRUE(checker.isSegmentValid({14, 19}, {14, 23}));
+    EXPECT_FALSE(checker.isSegmentValid({14, 19}, {16, 19}));
+    EXPECT_FALSE(checker.isSegmentValid(a, {std::numeric_limits<double>::quiet_NaN(), 3}));
 }
 
 TEST_F(CollisionCheckerTest, GridCheckerPathValid) {

@@ -38,6 +38,8 @@ public:
     SafetyDecision validateTrajectory(const autompc::Trajectory& trajectory) const;
     SafetyDecision validateCommand(const autompc::Control& command) const;
     SafetyDecision validateState(const autompc::State& state) const;
+    SafetyDecision validateTransition(const autompc::State& from,
+                                      const autompc::State& to) const;
 
     bool goalReached(const autompc::State& state,
                      const autompc::Trajectory& trajectory) const;

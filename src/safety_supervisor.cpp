@@ -91,6 +91,22 @@ SafetyDecision SafetySupervisor::validateState(
     return {true, StatusCode::Success, "state is safe"};
 }
 
+SafetyDecision SafetySupervisor::validateTransition(
+    const autompc::State& from, const autompc::State& to) const {
+    const auto decision = validateState(to);
+    if (!decision.safe || !options_.enforce_collision) return decision;
+    if (!finiteState(from)) {
+        return {false, StatusCode::SafeStop, "invalid previous simulator state"};
+    }
+    const autoplanner::GridCollisionChecker grid(map_);
+    const auto* checker = collision_checker_ ? collision_checker_ : &grid;
+    if (!checker->isPoseSegmentValid({from.x, from.y, from.theta},
+                                     {to.x, to.y, to.theta})) {
+        return {false, StatusCode::Collision, "simulated motion crossed an occupied cell"};
+    }
+    return decision;
+}
+
 bool SafetySupervisor::goalReached(
     const autompc::State& state,
     const autompc::Trajectory& trajectory) const {

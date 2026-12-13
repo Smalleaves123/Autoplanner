@@ -43,6 +43,7 @@ struct MppiOptions {
     double prediction_stiffness_scale = 1.0;
     std::shared_ptr<const MppiResidual> residual;
 
+    autompc::SimulationOptions predictionOptions(autompc::SimulationOptions simulation) const;
     bool validPrediction(const autompc::SimulationOptions& simulation) const;
 };
 

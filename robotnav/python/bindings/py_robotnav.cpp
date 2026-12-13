@@ -276,6 +276,52 @@ py::dict planCooperative(
 PYBIND11_MODULE(_robotnav, module) {
     module.doc() = "C++ dynamic navigation backend for the RobotNav Python API";
 
+    // Each observation is x, y, heading, speed, steering, lateral speed,
+    // yaw rate. Forecast both paths from the same noisy initial observation.
+    module.def("compare_mppi_rollouts", [](const std::string& path,
+            const std::vector<std::array<double, 7>>& observations,
+            const std::vector<std::array<double, 2>>& commands,
+            std::size_t horizon) {
+        if (observations.size() != commands.size() + 1 ||
+            horizon == 0 || horizon > commands.size() || commands.size() % horizon != 0) {
+            throw std::invalid_argument("invalid rollout length or observation count");
+        }
+        auto options = autompc::SimulationOptions{};
+        options.execution_model = "dynamic_bicycle";
+        const auto model = robotnav::MppiResidual::load(path);
+        if (!model->compatible(options, options.dt)) {
+            throw std::invalid_argument("expected default nominal dynamic bicycle parameters");
+        }
+        robotnav::MppiResidualMonitor monitor(options, model);
+        std::vector<std::array<double, 9>> results;
+        std::vector<std::array<double, 2>> diagnostics;
+        for (std::size_t i = 0; i + horizon <= commands.size(); i += horizon) {
+            const auto& obs = observations[i];
+            const autompc::State initial{obs[0], obs[1], obs[2], obs[3]};
+            robotnav::RolloutSimulator nominal(initial, options.dt, options, {obs[5], obs[6]});
+            nominal.setSteering(obs[4]);
+            auto learned = nominal;
+            auto adaptive = nominal;
+            // Freeze the weight for each forecast before seeing its outcomes.
+            const double weight = monitor.weight();
+            diagnostics.push_back({weight, monitor.standardError()});
+            for (std::size_t j = i; j < i + horizon; ++j) {
+                const autompc::Control command{commands[j][0], commands[j][1]};
+                const auto base = nominal.step(command);
+                const auto corrected = learned.step(command, model.get());
+                const auto adjusted = adaptive.step(command, model.get(), weight);
+                results.push_back({base.x, base.y, base.theta,
+                                   corrected.x, corrected.y, corrected.theta,
+                                   adjusted.x, adjusted.y, adjusted.theta});
+                const auto& a = observations[j];
+                const auto& b = observations[j + 1];
+                monitor.observe({a[0], a[1], a[2], a[3]}, a[4], {a[5], a[6]},
+                                command, {b[0], b[1], b[2], b[3]});
+            }
+        }
+        return py::make_tuple(results, diagnostics);
+    });
+
     module.def("predict_mppi_residual", [](const std::string& path,
             const std::vector<std::array<double, 4>>& inputs) {
         const auto model = robotnav::MppiResidual::load(path);

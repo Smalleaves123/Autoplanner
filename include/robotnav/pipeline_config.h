@@ -46,6 +46,7 @@ struct PipelineConfig {
     double dynamic_prediction_risk_clearance = 0.0;
 
     std::size_t max_steps = 2000;
+    bool adaptive_mppi_residual = false;
 };
 
 }  // namespace robotnav

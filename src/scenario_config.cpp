@@ -177,6 +177,8 @@ bool loadScenarioConfig(const std::string& file_path,
         "local_planner.dwa.dynamic_collision_samples",
         pipeline.dwa_options.dynamic_collision_samples);
 
+    pipeline.adaptive_mppi_residual = loader.getBool(
+        "local_planner.mppi.adaptive_residual", false);
     pipeline.mppi_options.prediction_stiffness_scale = loader.getDouble(
         "local_planner.mppi.prediction_stiffness_scale", 1.0);
     const auto residual_path = loader.getString("local_planner.mppi.residual_model", "");

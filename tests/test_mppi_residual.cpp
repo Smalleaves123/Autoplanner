@@ -2,10 +2,14 @@
 
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 #include "robotnav/mppi_local_planner.h"
+#include "robotnav/mppi_residual_monitor.h"
 #include "robotnav/scenario_config.h"
+#include "robotnav/navigation_pipeline.h"
+#include "robotnav/dynamic_navigation_pipeline.h"
 #include "test_file_utils.h"
 
 namespace {
@@ -72,6 +76,79 @@ TEST(MppiResidual, BoundsAndMirrorsCorrectionsAndFallsBackOutsideDomain) {
     }
 }
 
+TEST(MppiResidualMonitor, BothPipelinesUseCompletedTransitionsOnly) {
+    robotnav::ScenarioConfig scenario;
+    ASSERT_TRUE(robotnav::loadScenarioConfig(
+        "autoplanner/data/configs/learning_mppi.yaml", scenario));
+    autoplanner::GridMap map;
+    ASSERT_TRUE(map.loadFromTxt(scenario.map_path));
+    auto& config = scenario.pipeline;
+    config.adaptive_mppi_residual = true;
+    config.max_steps = 30;
+    config.mppi_options.rollouts = 4;
+    const auto result = robotnav::NavigationPipeline{}.run(
+        map, scenario.start, {12, 2}, config);
+    EXPECT_EQ(result.metrics.status, robotnav::StatusCode::Timeout);
+    EXPECT_EQ(result.metrics.mppi_residual_usage.fallback_cycles, 30u);
+    EXPECT_EQ(result.metrics.mppi_residual_usage.cycles, 30u);
+    robotnav::DynamicPipelineConfig dynamic;
+    dynamic.pipeline = config;
+    dynamic.auto_insert_obstacles = false;
+    dynamic.frames = 3;
+    dynamic.steps_per_frame = 10;
+    const auto moving = robotnav::DynamicNavigationPipeline{}.run(
+        map, scenario.start, {12, 2}, dynamic);
+    EXPECT_EQ(moving.metrics.mppi_residual_usage.fallback_cycles, 30u);
+    config.simulation_options.dt = 0.1;
+    EXPECT_EQ(robotnav::NavigationPipeline{}.run(map, scenario.start, {12, 2}, config)
+                  .metrics.status, robotnav::StatusCode::InvalidConfiguration);
+    dynamic.pipeline.mppi_options.residual.reset();
+    EXPECT_EQ(robotnav::DynamicNavigationPipeline{}.run(map, scenario.start, {12, 2}, dynamic)
+                  .metrics.status, robotnav::StatusCode::InvalidConfiguration);
+}
+
+TEST(MppiResidualMonitor, WarmsUpTracksChangesAndResetsOnBadData) {
+    autompc::SimulationOptions nominal;
+    nominal.execution_model = "dynamic_bicycle";
+    const auto model = robotnav::MppiResidual::load(example);
+    robotnav::MppiResidualMonitor monitor(nominal, model);
+    autompc::DynamicBicycleOptions options;
+    options.front_cornering_stiffness = options.rear_cornering_stiffness = 40.0;
+    autompc::DynamicBicycleSimulator plant({0, 0, 3.13, 1.5}, options);
+    auto advance = [&](int step) {
+        const auto before = plant.state();
+        const auto steering = plant.steering();
+        const auto motion = plant.lateralMotion();
+        const autompc::Control command{1.5, step / 10 % 2 == 0 ? 0.5 : -0.5};
+        auto after = plant.step(command);
+        after.theta = std::atan2(std::sin(after.theta), std::cos(after.theta));
+        monitor.observe(before, steering, motion, command, after);
+    };
+    for (int i = 0; i < 29; ++i) advance(i);
+    EXPECT_DOUBLE_EQ(monitor.weight(), 0.0);
+    advance(29);
+    EXPECT_GT(monitor.weight(), 0.9);
+    EXPECT_LE(monitor.weight(), 1.0);
+    EXPECT_LT(monitor.standardError(), 0.1);
+
+    // Preserve pose, motion and steering through a sudden tire change.
+    const auto steering = plant.steering();
+    plant = autompc::DynamicBicycleSimulator(plant.state(), {}, plant.lateralMotion());
+    plant.setSteering(steering);
+    for (int i = 30; i < 90; ++i) advance(i);
+    EXPECT_DOUBLE_EQ(monitor.weight(), 0.0);
+
+    plant = autompc::DynamicBicycleSimulator({0, 0, 0, 1.5}, options);
+    for (int i = 0; i < 60; ++i) advance(i);
+    ASSERT_GT(monitor.weight(), 0.9);
+    monitor.observe({}, std::numeric_limits<double>::quiet_NaN(), {}, {}, {});
+    EXPECT_DOUBLE_EQ(monitor.weight(), 0.0);
+    for (int i = 0; i < 20; ++i) advance(i);
+    EXPECT_DOUBLE_EQ(monitor.weight(), 0.0);
+    nominal.dt = 0.1;
+    EXPECT_THROW(robotnav::MppiResidualMonitor(nominal, model), std::invalid_argument);
+}
+
 TEST(MppiResidual, ChecksBothPhysicalAndLearnedPaths) {
     autompc::SimulationOptions simulation;
     simulation.execution_model = "dynamic_bicycle";
@@ -89,11 +166,21 @@ TEST(MppiResidual, ChecksBothPhysicalAndLearnedPaths) {
     const auto after = learned.step(command, options.residual.get());
     EXPECT_GT(std::abs(after.y - before.y), 1e-6);
     EXPECT_DOUBLE_EQ(before.v, after.v);
-    for (const auto blocked : {before.y, after.y, 10.0}) {
+    robotnav::RolloutSimulator partial(start, simulation.dt, simulation);
+    partial.setSteering(0.3);
+    const auto mid = partial.step(command, options.residual.get(), 0.5);
+    EXPECT_NEAR(mid.y, (before.y + after.y) / 2.0, 1e-12);
+    for (const auto blocked : {before.y, mid.y, after.y, 10.0}) {
         EndpointChecker checker(blocked);
         robotnav::MppiLocalPlanner planner(checker, simulation, options);
-        const auto result = planner.computeCommand(start, 0.3, trajectory, command);
-        EXPECT_EQ(result.feasible, blocked == 10.0);
+        for (double weight : {0.0, 0.5, 1.0, -0.1, 1.1}) {
+            robotnav::DynamicObstacleContext context;
+            context.residual_weight = weight;
+            const auto decision = planner.computeCommand(start, 0.3, trajectory, command, context);
+            const bool valid = weight >= 0 && weight <= 1 && blocked != before.y &&
+                !(weight == 0.5 && blocked == mid.y) && !(weight == 1 && blocked == after.y);
+            EXPECT_EQ(decision.feasible, valid);
+        }
     }
 }
 

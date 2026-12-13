@@ -499,6 +499,16 @@ TEST(MppiLocalPlannerTest, AdaptsNoiseAndReportsEffectiveSampleSize) {
     EXPECT_GE(second.sampling_noise_scale, options.minimum_noise_scale);
 }
 
+TEST(SafetySupervisorTest, ChecksGridCellsBetweenValidEndpoints) {
+    const auto map = loadSimpleMap();
+    const robotnav::SafetySupervisor supervisor(map);
+    const autompc::State a{14.96549, 19.96544, 0, 1};
+    const autompc::State b{15.01928, 20.00003, 0, 1};
+    ASSERT_TRUE(supervisor.validateState(a).safe);
+    ASSERT_TRUE(supervisor.validateState(b).safe);
+    EXPECT_EQ(supervisor.validateTransition(a, b).status, robotnav::StatusCode::Collision);
+}
+
 TEST(SafetySupervisorTest, RejectsInvalidTrajectoryAndCommand) {
     const auto map = loadSimpleMap();
     robotnav::SafetySupervisor supervisor(map);

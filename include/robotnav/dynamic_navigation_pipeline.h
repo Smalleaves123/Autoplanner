@@ -12,6 +12,7 @@
 #include "robotnav/dynamic_obstacle_prediction.h"
 #include "robotnav/navigation_trace.h"
 #include "robotnav/pipeline_config.h"
+#include "robotnav/mppi_residual_monitor.h"
 #include "robotnav/status.h"
 
 namespace robotnav {
@@ -105,6 +106,7 @@ struct DynamicPipelineMetrics {
     std::size_t local_planner_rollouts = 0;
     std::size_t local_planner_warm_start_count = 0;
     bool mppi_residual_enabled = false;
+    ResidualUsage mppi_residual_usage;
     std::size_t mppi_diagnostic_count = 0;
     double mean_mppi_effective_sample_size = 0.0;
     double mean_mppi_effective_sample_ratio = 0.0;
