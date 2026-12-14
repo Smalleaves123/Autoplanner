@@ -867,6 +867,22 @@ when PyYAML, Plotly, and Streamlit are installed. To use a minimal C++-only
 configuration, set `BUILD_PYTHON_TESTS=OFF`; to require all test dependencies,
 keep the default `ROBOTNAV_REQUIRE_TEST_DEPENDENCIES=ON` in the test preset.
 
+The default test preset leaves Python bindings disabled. To include the
+navigation suites (including sensors, simulation, recovery, and residual
+MPPI), use the same interpreter for pybind11, NumPy, and CTest.
+
+```bash
+python -m pip install "pybind11>=2.12" "numpy>=1.24"
+cmake --preset test -B build/navigation-tests -DBUILD_PYTHON_BINDINGS=ON \
+    -DPython3_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')"
+cmake --build build/navigation-tests -j 4
+ctest --test-dir build/navigation-tests --output-on-failure
+```
+
+To check an installed wheel, run `python -m unittest discover -s robotnav/tests -v`
+from the repository root with no build-tree override in `PYTHONPATH`.
+These tests use maps, model fixtures, and experiment scripts from the checkout.
+
 For an isolated manual build, use a dedicated binary directory rather than a
 shared `build` directory:
 
