@@ -9,8 +9,29 @@ import numpy as np
 from robotnav import _robotnav
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "autoplanner" / "scripts"))
+from benchmark_mppi_residual import VARIANTS, paired_summary
 from train_mppi_residual import train
 from evaluate_mppi_transfer import MODEL, PLANTS, evaluate, simulate
+
+
+class PairedBenchmarkTest(unittest.TestCase):
+    def test_common_success_filter_and_pairing(self):
+        rows = [dict(plant_stiffness=k, route="turn", seed=7, variant=v,
+                     success=True, mean_error_m=0.25, status="success")
+                for k in (40, 80) for v in VARIANTS]
+        rows[1].update(success=False, mean_error_m=0.001, status="controller_infeasible")
+        rows[5]["mean_error_m"] = 0.125
+        result = paired_summary(rows)
+        self.assertEqual(result["common_successes_with_trace"], 1)
+        learned = result["variants"]["learned"]
+        self.assertEqual(learned["lost_vs_nominal"], 1)
+        self.assertEqual(learned["mean_delta_vs_nominal_m"], -0.125)
+        self.assertEqual(result["failures"][0]["plant_stiffness"], 40)
+        self.assertIsNone(paired_summary(rows[:4])["variants"]["learned"]["mean_error_m"])
+        with self.assertRaises(ValueError):
+            paired_summary(rows[:-1])
+        with self.assertRaises(ValueError):
+            paired_summary(rows + rows[:1])
 
 
 class ResidualTrainingTest(unittest.TestCase):

@@ -104,8 +104,47 @@ local_planner:
     return rows
 
 
+def paired_summary(rows: list[dict]) -> dict:
+    """Compare identical vehicle, route and seed combinations across variants."""
+    groups = {}
+    for row in rows:
+        key = (row["plant_stiffness"], row["route"], row["seed"])
+        group = groups.setdefault(key, {})
+        variant = row["variant"]
+        if variant in group:
+            raise ValueError(f"duplicate {variant} for {key}")
+        group[variant] = row
+    common = []
+    failures = []
+    for key, group in groups.items():
+        if set(group) != set(VARIANTS):
+            raise ValueError(f"incomplete variant set for {key}")
+        failed = {v: r["status"] for v, r in group.items() if not r["success"]}
+        if failed:
+            failures.append(dict(plant_stiffness=key[0], route=key[1], seed=key[2],
+                                 failed=failed))
+        elif all(r["mean_error_m"] is not None for r in group.values()):
+            common.append(group)
+
+    variants = {}
+    for variant in VARIANTS:
+        changes = [int(g[variant]["success"]) - int(g["nominal"]["success"])
+                   for g in groups.values()]
+        errors = [g[variant]["mean_error_m"] for g in common]
+        deltas = [g[variant]["mean_error_m"] - g["nominal"]["mean_error_m"]
+                  for g in common]
+        variants[variant] = dict(
+            gained_vs_nominal=changes.count(1), lost_vs_nominal=changes.count(-1),
+            mean_error_m=statistics.fmean(errors) if errors else None,
+            mean_delta_vs_nominal_m=statistics.fmean(deltas) if deltas else None)
+    return dict(cases=len(groups), common_successes_with_trace=len(common),
+                variants=variants, failures=failures)
+
+
 def save_results(results: Path, rows: list[dict]) -> None:
+    paired = paired_summary(rows)
     results.mkdir(parents=True, exist_ok=True)
+    (results / "paired.json").write_text(json.dumps(paired, indent=2, allow_nan=False) + "\n")
     (results / "comparison.json").write_text(json.dumps(rows, indent=2, allow_nan=False) + "\n")
     summary = {}
     for variant in VARIANTS:
@@ -129,6 +168,10 @@ if __name__ == "__main__":
     parser.add_argument("--max-steps", type=int, default=1200)
     parser.add_argument("--seeds", nargs="+", type=int, default=[7, 17, 27])
     args = parser.parse_args()
+    if len(set(args.seeds)) != len(args.seeds):
+        parser.error("seeds must be unique")
+    if args.plant_stiffness and len({f"{k:g}" for k in args.plant_stiffness}) != len(args.plant_stiffness):
+        parser.error("stiffness values must resolve to distinct output directories")
     runs = []
     for stiffness in args.plant_stiffness or [None]:
         runs.extend(compare(args.binary, args.output_dir, args.seeds, args.max_steps, stiffness))

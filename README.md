@@ -1145,6 +1145,14 @@ outcomes in `comparison.json` alongside the mean errors. The error is the
 pipeline's distance to a sampled reference point. A short failed trace can
 have a small error. Use `--max-steps 650` to reproduce the shorter budget.
 
+Each output directory also contains `paired.json`. A case is one execution
+stiffness, route and seed. Success gains and losses compare each variant
+with nominal physics across all cases. The paired error means and signed
+deltas use only cases where all four variants succeeded with a trace.
+Negative deltas indicate lower error. The failure list records the case
+and each unsuccessful variant's status. A null mean indicates no eligible
+cases. Keep the success counts alongside this conditional error metric.
+
 The model uses actuator-limited next speed and steering plus the previous
 lateral velocity and yaw rate. It applies bounded corrections to the
 midpoint pose and carries the updated motion into the next prediction.
