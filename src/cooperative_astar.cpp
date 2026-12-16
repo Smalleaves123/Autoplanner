@@ -6,7 +6,9 @@
 #include <limits>
 #include <numeric>
 #include <queue>
+#include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -297,16 +299,511 @@ struct CBSNodeOrder {
 };
 
 autoplanner::PlannerResult plannerResultFromPath(
-    const std::vector<State>& states) {
+    const std::vector<State>& states,
+    const std::string& planner_name = "cooperative_astar_cbs",
+    const std::string& success_message = "CBS path planned",
+    const std::string& failure_message = "CBS path failed") {
     autoplanner::PlannerResult result;
-    result.planner_name = "cooperative_astar_cbs";
+    result.planner_name = planner_name;
     for (const auto& state : states) {
         result.path.emplace_back(static_cast<double>(state.x),
                                  static_cast<double>(state.y));
     }
     result.path_length = autoplanner::computePathLength(result.path);
     result.success = !states.empty();
-    result.message = result.success ? "CBS path planned" : "CBS path failed";
+    result.message = result.success ? success_message : failure_message;
+    return result;
+}
+
+double admissibleHeuristic(const State& state,
+                           const autoplanner::Point2i& goal,
+                           bool allow_diagonal) {
+    const int dx = std::abs(state.x - goal.x);
+    const int dy = std::abs(state.y - goal.y);
+    return static_cast<double>(allow_diagonal ? std::max(dx, dy) : dx + dy);
+}
+
+std::size_t stepConflictCount(
+    const State& from,
+    const State& to,
+    std::size_t agent,
+    const std::vector<std::vector<State>>& paths,
+    const std::vector<autoplanner::Point2i>& goals,
+    bool allow_shared_goals) {
+    std::size_t conflicts = 0;
+    for (std::size_t other = 0; other < paths.size(); ++other) {
+        if (other == agent) continue;
+        const auto& other_path = paths[other];
+        if (!activeAt(other_path, to.t)) continue;
+        const auto& other_to = other_path[to.t];
+        if (other_to.x == to.x && other_to.y == to.y) {
+            const bool shared_goal = allow_shared_goals &&
+                samePoint(to, goals[agent]) &&
+                samePoint(other_to, goals[other]) &&
+                goals[agent].x == goals[other].x &&
+                goals[agent].y == goals[other].y;
+            if (!shared_goal) {
+                ++conflicts;
+            }
+        }
+        if (to.t > 0 && activeAt(other_path, to.t - 1)) {
+            const auto& other_from = other_path[to.t - 1];
+            if (other_from.x == to.x && other_from.y == to.y &&
+                other_to.x == from.x && other_to.y == from.y &&
+                (from.x != to.x || from.y != to.y)) {
+                ++conflicts;
+            }
+        }
+    }
+    return conflicts;
+}
+
+void analyzeConflicts(
+    const std::vector<std::vector<State>>& paths,
+    const std::vector<autoplanner::Point2i>& goals,
+    bool allow_shared_goals,
+    Conflict* first_conflict,
+    bool* has_conflict,
+    std::size_t* total_conflicts) {
+    *has_conflict = false;
+    *total_conflicts = 0;
+    for (std::size_t first = 0; first < paths.size(); ++first) {
+        for (std::size_t second = first + 1; second < paths.size(); ++second) {
+            const int horizon = static_cast<int>(std::max(
+                paths[first].size(), paths[second].size()));
+            for (int time = 0; time < horizon; ++time) {
+                if (activeAt(paths[first], time) &&
+                    activeAt(paths[second], time) &&
+                    paths[first][time].x == paths[second][time].x &&
+                    paths[first][time].y == paths[second][time].y) {
+                    Conflict candidate;
+                    candidate.first = first;
+                    candidate.second = second;
+                    candidate.time = time;
+                    candidate.first_to = paths[first][time];
+                    candidate.second_to = paths[second][time];
+                    if (!isSharedGoalConflict(candidate, paths, goals,
+                                              allow_shared_goals)) {
+                        if (!*has_conflict) {
+                            *first_conflict = candidate;
+                            *has_conflict = true;
+                        }
+                        ++(*total_conflicts);
+                    }
+                }
+                if (time == 0 || !activeAt(paths[first], time - 1) ||
+                    !activeAt(paths[second], time - 1) ||
+                    !activeAt(paths[first], time) ||
+                    !activeAt(paths[second], time)) {
+                    continue;
+                }
+                const auto& first_from = paths[first][time - 1];
+                const auto& second_from = paths[second][time - 1];
+                const auto& first_to = paths[first][time];
+                const auto& second_to = paths[second][time];
+                if (first_from.x == second_to.x &&
+                    first_from.y == second_to.y &&
+                    second_from.x == first_to.x &&
+                    second_from.y == first_to.y &&
+                    (first_from.x != first_to.x || first_from.y != first_to.y)) {
+                    if (!*has_conflict) {
+                        first_conflict->first = first;
+                        first_conflict->second = second;
+                        first_conflict->time = time;
+                        first_conflict->edge = true;
+                        first_conflict->first_from = first_from;
+                        first_conflict->first_to = first_to;
+                        first_conflict->second_from = second_from;
+                        first_conflict->second_to = second_to;
+                        *has_conflict = true;
+                    }
+                    ++(*total_conflicts);
+                }
+            }
+        }
+    }
+}
+
+struct LowLevelFocalResult {
+    bool found = false;
+    std::vector<State> path;
+    double cost = 0.0;
+    double f_min = 0.0;
+};
+
+struct LowLevelOpenKey {
+    double f = 0.0;
+    double g = 0.0;
+    std::size_t conflicts = 0;
+    State state{};
+    bool operator<(const LowLevelOpenKey& other) const {
+        return std::tie(f, g, conflicts, state.t, state.x, state.y) <
+               std::tie(other.f, other.g, other.conflicts, other.state.t,
+                        other.state.x, other.state.y);
+    }
+};
+
+struct LowLevelFocalKey {
+    std::size_t conflicts = 0;
+    double f = 0.0;
+    double g = 0.0;
+    State state{};
+    bool operator<(const LowLevelFocalKey& other) const {
+        return std::tie(conflicts, f, g, state.t, state.x, state.y) <
+               std::tie(other.conflicts, other.f, other.g, other.state.t,
+                        other.state.x, other.state.y);
+    }
+};
+
+struct LowLevelMeta {
+    double g = 0.0;
+    double f = 0.0;
+    std::size_t conflicts = 0;
+    State parent{};
+    bool in_open = false;
+    bool in_focal = false;
+    bool closed = false;
+};
+
+LowLevelFocalResult lowLevelFocalSearch(
+    const autoplanner::GridMap& map,
+    const autoplanner::Point2i& start,
+    const autoplanner::Point2i& goal,
+    const std::vector<autoplanner::Point2i>& goals,
+    std::size_t agent,
+    const std::vector<std::vector<State>>& other_paths,
+    const CooperativeAStarOptions& options,
+    const ConstraintTable& constraints) {
+    LowLevelFocalResult result;
+    const State initial{start.x, start.y, 0};
+    if (constraints.vertexReserved(initial.x, initial.y, initial.t)) {
+        return result;
+    }
+
+    const double w = options.suboptimality_bound;
+    std::set<LowLevelOpenKey> open_set;
+    std::set<LowLevelFocalKey> focal_set;
+    std::unordered_map<State, LowLevelMeta, StateHash> meta;
+
+    const double h0 = admissibleHeuristic(initial, goal, options.allow_diagonal);
+    open_set.insert({h0, 0.0, 0, initial});
+    focal_set.insert({0, h0, 0.0, initial});
+    meta[initial] = {0.0, h0, 0, initial, true, true, false};
+    double current_limit = w * h0 + 1e-9;
+
+    while (!open_set.empty()) {
+        const double f_min = open_set.begin()->f;
+        const double required_limit = w * f_min + 1e-9;
+        if (required_limit > current_limit) {
+            current_limit = required_limit;
+            for (const auto& entry : open_set) {
+                if (entry.f > current_limit) break;
+                auto& entry_meta = meta.at(entry.state);
+                if (!entry_meta.in_focal) {
+                    focal_set.insert({entry.conflicts, entry.f, entry.g,
+                                      entry.state});
+                    entry_meta.in_focal = true;
+                }
+            }
+        }
+        if (focal_set.empty()) {
+            const auto& fallback = *open_set.begin();
+            meta.at(fallback.state).in_focal = true;
+            focal_set.insert({fallback.conflicts, fallback.f, fallback.g,
+                              fallback.state});
+        }
+
+        const LowLevelFocalKey current = *focal_set.begin();
+        focal_set.erase(focal_set.begin());
+        open_set.erase({current.f, current.g, current.conflicts, current.state});
+        auto& current_meta = meta.at(current.state);
+        current_meta.in_open = false;
+        current_meta.in_focal = false;
+        current_meta.closed = true;
+
+        if (samePoint(current.state, goal)) {
+            std::vector<State> path;
+            for (State cursor = current.state;;
+                 cursor = meta.at(cursor).parent) {
+                path.push_back(cursor);
+                if (cursor == initial) break;
+            }
+            std::reverse(path.begin(), path.end());
+            result.found = true;
+            result.path = std::move(path);
+            result.cost = current.g;
+            result.f_min = f_min;
+            return result;
+        }
+        if (current.state.t >= static_cast<int>(options.max_time_steps)) {
+            continue;
+        }
+
+        for (const auto& next_point : neighbors(
+                 {current.state.x, current.state.y}, options.allow_diagonal,
+                 options.allow_wait)) {
+            const State next{next_point.x, next_point.y,
+                             current.state.t + 1};
+            if (!map.isFree(next.x, next.y) ||
+                constraints.vertexReserved(next.x, next.y, next.t) ||
+                constraints.edgeReserved(current.state.x, current.state.y,
+                                         next.x, next.y, next.t)) {
+                continue;
+            }
+            const double step_cost =
+                (next.x == current.state.x && next.y == current.state.y)
+                    ? 1.25 : 1.0;
+            const double next_g = current.g + step_cost;
+            const std::size_t next_conflicts = current.conflicts +
+                stepConflictCount(current.state, next, agent, other_paths,
+                                  goals, options.allow_shared_goals);
+            const double next_f = next_g + admissibleHeuristic(
+                next, goal, options.allow_diagonal);
+
+            const auto found_meta = meta.find(next);
+            if (found_meta != meta.end()) {
+                auto& existing = found_meta->second;
+                const bool strictly_cheaper = next_g < existing.g - 1e-9;
+                const bool fewer_conflicts_open =
+                    !existing.closed &&
+                    std::abs(next_g - existing.g) <= 1e-9 &&
+                    next_conflicts < existing.conflicts;
+                if (!strictly_cheaper && !fewer_conflicts_open) {
+                    continue;
+                }
+                if (existing.in_open) {
+                    open_set.erase({existing.f, existing.g, existing.conflicts,
+                                    next});
+                    if (existing.in_focal) {
+                        focal_set.erase({existing.conflicts, existing.f,
+                                         existing.g, next});
+                    }
+                }
+                existing.g = next_g;
+                existing.f = next_f;
+                existing.conflicts = next_conflicts;
+                existing.parent = current.state;
+                existing.closed = false;
+                existing.in_open = true;
+                existing.in_focal = next_f <= current_limit;
+                open_set.insert({next_f, next_g, next_conflicts, next});
+                if (existing.in_focal) {
+                    focal_set.insert({next_conflicts, next_f, next_g, next});
+                }
+            } else {
+                const bool in_focal = next_f <= current_limit;
+                meta.emplace(next, LowLevelMeta{
+                    next_g, next_f, next_conflicts, current.state, true,
+                    in_focal, false});
+                open_set.insert({next_f, next_g, next_conflicts, next});
+                if (in_focal) {
+                    focal_set.insert({next_conflicts, next_f, next_g, next});
+                }
+            }
+        }
+    }
+    return result;
+}
+
+struct ECBSNode {
+    std::vector<std::vector<State>> paths;
+    std::vector<double> costs;
+    std::vector<double> f_mins;
+    std::vector<ConstraintTable> constraints;
+    double sum_of_costs = 0.0;
+    double lower_bound = 0.0;
+    std::size_t conflict_count = 0;
+    bool has_conflict = false;
+    Conflict first_conflict{};
+};
+
+struct HLOpenKey {
+    double lower_bound = 0.0;
+    double sum_of_costs = 0.0;
+    std::size_t conflict_count = 0;
+    std::size_t id = 0;
+    bool operator<(const HLOpenKey& other) const {
+        return std::tie(lower_bound, sum_of_costs, conflict_count, id) <
+               std::tie(other.lower_bound, other.sum_of_costs,
+                        other.conflict_count, other.id);
+    }
+};
+
+struct HLCostKey {
+    double sum_of_costs = 0.0;
+    std::size_t id = 0;
+    bool operator<(const HLCostKey& other) const {
+        return std::tie(sum_of_costs, id) < std::tie(other.sum_of_costs, other.id);
+    }
+};
+
+struct HLFocalKey {
+    std::size_t conflict_count = 0;
+    double sum_of_costs = 0.0;
+    double lower_bound = 0.0;
+    std::size_t id = 0;
+    bool operator<(const HLFocalKey& other) const {
+        return std::tie(conflict_count, sum_of_costs, lower_bound, id) <
+               std::tie(other.conflict_count, other.sum_of_costs,
+                        other.lower_bound, other.id);
+    }
+};
+
+MultiAgentPlanResult planECBS(
+    const autoplanner::GridMap& map,
+    const std::vector<autoplanner::Point2i>& starts,
+    const std::vector<autoplanner::Point2i>& goals,
+    const CooperativeAStarOptions& options) {
+    MultiAgentPlanResult result;
+    const double w = options.suboptimality_bound;
+
+    ECBSNode root;
+    root.constraints.resize(starts.size());
+    root.paths.resize(starts.size());
+    root.costs.resize(starts.size(), 0.0);
+    root.f_mins.resize(starts.size(), 0.0);
+
+    for (std::size_t agent = 0; agent < starts.size(); ++agent) {
+        if (!map.isFree(starts[agent].x, starts[agent].y) ||
+            !map.isFree(goals[agent].x, goals[agent].y)) {
+            result.message = "invalid start or goal for agent " +
+                             std::to_string(agent);
+            return result;
+        }
+        auto low = lowLevelFocalSearch(
+            map, starts[agent], goals[agent], goals, agent, root.paths,
+            options, root.constraints[agent]);
+        if (!low.found) {
+            result.message = "agent " + std::to_string(agent) + " has no path";
+            return result;
+        }
+        root.paths[agent] = std::move(low.path);
+        root.costs[agent] = low.cost;
+        root.f_mins[agent] = low.f_min;
+        root.sum_of_costs += low.cost;
+        root.lower_bound += low.f_min;
+    }
+    analyzeConflicts(root.paths, goals, options.allow_shared_goals,
+                     &root.first_conflict, &root.has_conflict,
+                     &root.conflict_count);
+
+    std::vector<ECBSNode> arena;
+    arena.reserve(std::min<std::size_t>(options.max_cbs_nodes * 2 + 1, 1024));
+    std::set<HLOpenKey> open_hl;
+    std::set<HLCostKey> non_focal_by_cost;
+    std::set<HLFocalKey> focal_hl;
+
+    const std::size_t root_id = arena.size();
+    arena.push_back(std::move(root));
+    double hl_limit = w * arena[root_id].lower_bound + 1e-9;
+    open_hl.insert({arena[root_id].lower_bound, arena[root_id].sum_of_costs,
+                    arena[root_id].conflict_count, root_id});
+    if (arena[root_id].sum_of_costs <= hl_limit) {
+        focal_hl.insert({arena[root_id].conflict_count,
+                         arena[root_id].sum_of_costs,
+                         arena[root_id].lower_bound, root_id});
+    } else {
+        non_focal_by_cost.insert({arena[root_id].sum_of_costs, root_id});
+    }
+
+    while (!open_hl.empty() &&
+           result.expanded_high_level_nodes < options.max_cbs_nodes) {
+        const double current_lb = open_hl.begin()->lower_bound;
+        const double required_limit = w * current_lb + 1e-9;
+        if (required_limit > hl_limit) {
+            hl_limit = required_limit;
+            while (!non_focal_by_cost.empty() &&
+                   non_focal_by_cost.begin()->sum_of_costs <= hl_limit) {
+                const std::size_t promoted_id = non_focal_by_cost.begin()->id;
+                non_focal_by_cost.erase(non_focal_by_cost.begin());
+                const auto& promoted = arena[promoted_id];
+                focal_hl.insert({promoted.conflict_count, promoted.sum_of_costs,
+                                 promoted.lower_bound, promoted_id});
+            }
+        }
+        if (focal_hl.empty()) {
+            const std::size_t fallback_id = open_hl.begin()->id;
+            non_focal_by_cost.erase(
+                {arena[fallback_id].sum_of_costs, fallback_id});
+            const auto& fallback = arena[fallback_id];
+            focal_hl.insert({fallback.conflict_count, fallback.sum_of_costs,
+                             fallback.lower_bound, fallback_id});
+        }
+
+        const std::size_t node_id = focal_hl.begin()->id;
+        focal_hl.erase(focal_hl.begin());
+        const ECBSNode node = arena[node_id];
+        open_hl.erase({node.lower_bound, node.sum_of_costs,
+                       node.conflict_count, node_id});
+        ++result.expanded_high_level_nodes;
+
+        if (!node.has_conflict) {
+            result.success = true;
+            result.planned_agents = starts.size();
+            result.lower_bound_cost = current_lb;
+            result.solution_cost = node.sum_of_costs;
+            result.message = "all agents planned with ECBS";
+            result.plans.reserve(node.paths.size());
+            for (const auto& path : node.paths) {
+                result.plans.push_back(plannerResultFromPath(
+                    path, "cooperative_astar_ecbs",
+                    "ECBS path planned", "ECBS path failed"));
+            }
+            return result;
+        }
+
+        const Conflict& conflict = node.first_conflict;
+        if (conflict.edge) {
+            ++result.edge_conflicts;
+        } else {
+            ++result.vertex_conflicts;
+        }
+
+        for (const std::size_t agent : {conflict.first, conflict.second}) {
+            ECBSNode child = node;
+            ConstraintTable& table = child.constraints[agent];
+            if (conflict.edge) {
+                const auto& from = agent == conflict.first
+                    ? conflict.first_from : conflict.second_from;
+                const auto& to = agent == conflict.first
+                    ? conflict.first_to : conflict.second_to;
+                table.edges.insert({from.x, from.y, to.x, to.y,
+                                    conflict.time});
+            } else {
+                const auto& state = agent == conflict.first
+                    ? conflict.first_to : conflict.second_to;
+                table.vertices.insert({state.x, state.y, conflict.time});
+            }
+            auto replacement = lowLevelFocalSearch(
+                map, starts[agent], goals[agent], goals, agent, child.paths,
+                options, table);
+            if (!replacement.found) continue;
+            child.sum_of_costs += replacement.cost - child.costs[agent];
+            child.lower_bound += replacement.f_min - child.f_mins[agent];
+            child.paths[agent] = std::move(replacement.path);
+            child.costs[agent] = replacement.cost;
+            child.f_mins[agent] = replacement.f_min;
+            analyzeConflicts(child.paths, goals, options.allow_shared_goals,
+                             &child.first_conflict, &child.has_conflict,
+                             &child.conflict_count);
+
+            const std::size_t child_id = arena.size();
+            const double child_lb = child.lower_bound;
+            const double child_soc = child.sum_of_costs;
+            const std::size_t child_conflicts = child.conflict_count;
+            arena.push_back(std::move(child));
+            open_hl.insert({child_lb, child_soc, child_conflicts, child_id});
+            if (child_soc <= hl_limit) {
+                focal_hl.insert({child_conflicts, child_soc, child_lb,
+                                 child_id});
+            } else {
+                non_focal_by_cost.insert({child_soc, child_id});
+            }
+        }
+    }
+    result.lower_bound_cost =
+        open_hl.empty() ? arena[root_id].lower_bound : open_hl.begin()->lower_bound;
+    result.message = "ECBS search exhausted conflict branches";
     return result;
 }
 
@@ -349,6 +846,9 @@ MultiAgentPlanResult planCBS(
                           &conflict)) {
             result.success = true;
             result.planned_agents = starts.size();
+            result.expanded_high_level_nodes = expanded;
+            result.lower_bound_cost = node.cost;
+            result.solution_cost = node.cost;
             result.message = "all agents planned with CBS";
             result.plans.reserve(node.paths.size());
             for (const auto& path : node.paths) {
@@ -383,6 +883,8 @@ MultiAgentPlanResult planCBS(
             open.push(std::move(child));
         }
     }
+    result.expanded_high_level_nodes =
+        std::min(expanded, options.max_cbs_nodes);
     result.message = "CBS search exhausted conflict branches";
     return result;
 }
@@ -401,6 +903,14 @@ MultiAgentPlanResult CooperativeAStarPlanner::plan(
         options_.max_time_steps == 0) {
         result.message = "starts, goals, and time horizon are invalid";
         return result;
+    }
+    if (options_.use_ecbs) {
+        if (!std::isfinite(options_.suboptimality_bound) ||
+            options_.suboptimality_bound < 1.0) {
+            result.message = "ECBS suboptimality_bound must be >= 1.0";
+            return result;
+        }
+        return planECBS(map, starts, goals, options_);
     }
     if (options_.use_cbs) {
         return planCBS(map, starts, goals, options_);

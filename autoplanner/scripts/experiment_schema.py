@@ -21,6 +21,7 @@ RUN_TYPE = "robotnav.experiment.run"
 MANIFEST_TYPE = "robotnav.experiment.manifest"
 
 _BACKEND_MODELS = {
+    "discrete": {"grid_2d"},
     "kinematic": {
         "constrained_bicycle", "constrained_dynamic_bicycle",
         "constrained_differential_drive",
@@ -28,6 +29,7 @@ _BACKEND_MODELS = {
     "mujoco": {"planar"},
     "pybullet": {"planar", "racecar"},
 }
+_MULTI_AGENT_ALGORITHMS = {"prioritized", "cbs", "ecbs"}
 _RUN_STATUSES = {"goal_reached", "step_limit", "safe_stop", "failed"}
 
 
@@ -220,6 +222,185 @@ class SimulationSpec:
 
 
 @dataclass(frozen=True)
+class AgentEndpointSpec:
+    """Start, goal, and physical radius for one agent in a multi-agent run."""
+
+    agent_id: str
+    start: tuple[float, float]
+    goal: tuple[float, float]
+    radius: float = 0.25
+
+    def __post_init__(self) -> None:
+        if not self.agent_id.strip():
+            raise ValueError("agent_id must not be empty")
+        object.__setattr__(self, "start", _point("agent.start", self.start))
+        object.__setattr__(self, "goal", _point("agent.goal", self.goal))
+        object.__setattr__(self, "radius", _finite(
+            "agent.radius", self.radius, non_negative=True))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "agent_id": self.agent_id,
+            "start": list(self.start),
+            "goal": list(self.goal),
+            "radius": self.radius,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "AgentEndpointSpec":
+        return cls(
+            agent_id=str(data["agent_id"]),
+            start=tuple(data["start"]),
+            goal=tuple(data["goal"]),
+            radius=data.get("radius", 0.25),
+        )
+
+
+@dataclass(frozen=True)
+class MultiAgentSpec:
+    """Multi-agent solver and coordination configuration in ScenarioSpec."""
+
+    algorithm: str
+    agents: tuple[AgentEndpointSpec, ...]
+    allow_diagonal: bool = False
+    allow_wait: bool = True
+    allow_shared_goals: bool = False
+    max_time_steps: int = 200
+    max_cbs_nodes: int = 10000
+    suboptimality_bound: float = 1.5
+    priority_order: tuple[int, ...] = ()
+    continuous_execution: bool = False
+
+    def __post_init__(self) -> None:
+        if self.algorithm not in _MULTI_AGENT_ALGORITHMS:
+            raise ValueError(f"unsupported multi-agent algorithm: {self.algorithm!r}")
+        agents = tuple(self.agents)
+        if not agents:
+            raise ValueError("multi-agent scenario requires at least one agent")
+        for item in agents:
+            if not isinstance(item, AgentEndpointSpec):
+                raise TypeError("agents must contain AgentEndpointSpec instances")
+        object.__setattr__(self, "agents", agents)
+        object.__setattr__(self, "max_time_steps", _positive_int(
+            "max_time_steps", self.max_time_steps))
+        object.__setattr__(self, "max_cbs_nodes", _positive_int(
+            "max_cbs_nodes", self.max_cbs_nodes))
+        bound = _finite("suboptimality_bound", self.suboptimality_bound, positive=True)
+        if bound < 1.0:
+            raise ValueError("suboptimality_bound must be >= 1.0")
+        object.__setattr__(self, "suboptimality_bound", bound)
+        order = tuple(_positive_int(
+            "priority_order", value, allow_zero=True)
+            for value in self.priority_order)
+        if order and (len(order) != len(agents) or sorted(order) != list(range(len(agents)))):
+            raise ValueError("priority_order must contain every agent exactly once")
+        object.__setattr__(self, "priority_order", order)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "algorithm": self.algorithm,
+            "agents": [agent.to_dict() for agent in self.agents],
+            "allow_diagonal": bool(self.allow_diagonal),
+            "allow_wait": bool(self.allow_wait),
+            "allow_shared_goals": bool(self.allow_shared_goals),
+            "max_time_steps": self.max_time_steps,
+            "max_cbs_nodes": self.max_cbs_nodes,
+            "suboptimality_bound": self.suboptimality_bound,
+            "priority_order": list(self.priority_order),
+            "continuous_execution": bool(self.continuous_execution),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "MultiAgentSpec":
+        return cls(
+            algorithm=str(data["algorithm"]),
+            agents=tuple(AgentEndpointSpec.from_dict(item) for item in data["agents"]),
+            allow_diagonal=bool(data.get("allow_diagonal", False)),
+            allow_wait=bool(data.get("allow_wait", True)),
+            allow_shared_goals=bool(data.get("allow_shared_goals", False)),
+            max_time_steps=data.get("max_time_steps", 200),
+            max_cbs_nodes=data.get("max_cbs_nodes", 10000),
+            suboptimality_bound=data.get("suboptimality_bound", 1.5),
+            priority_order=tuple(data.get("priority_order", ())),
+            continuous_execution=bool(data.get("continuous_execution", False)),
+        )
+
+
+@dataclass(frozen=True)
+class MultiAgentRunMetrics:
+    """Solver and continuous-execution diagnostics for multi-agent runs."""
+
+    planned_agents: int
+    total_agents: int
+    makespan_steps: int
+    wait_steps: int
+    total_path_length: float
+    vertex_conflicts: int = 0
+    edge_conflicts: int = 0
+    expanded_high_level_nodes: int = 0
+    lower_bound_cost: float = 0.0
+    solution_cost: float = 0.0
+    pairwise_collision_steps: int = 0
+    map_collision_steps: int = 0
+    coordinate_yield_steps: int = 0
+    timed_out: bool = False
+
+    def __post_init__(self) -> None:
+        for name in (
+                "planned_agents", "total_agents", "makespan_steps",
+                "wait_steps", "vertex_conflicts", "edge_conflicts",
+                "expanded_high_level_nodes", "pairwise_collision_steps",
+                "map_collision_steps", "coordinate_yield_steps"):
+            object.__setattr__(self, name, _positive_int(
+                name, getattr(self, name), allow_zero=True))
+        if self.total_agents < 1:
+            raise ValueError("total_agents must be positive")
+        if self.planned_agents > self.total_agents:
+            raise ValueError("planned_agents cannot exceed total_agents")
+        for name in ("total_path_length", "lower_bound_cost", "solution_cost"):
+            object.__setattr__(self, name, _finite(
+                name, getattr(self, name), non_negative=True))
+        object.__setattr__(self, "timed_out", bool(self.timed_out))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "planned_agents": self.planned_agents,
+            "total_agents": self.total_agents,
+            "makespan_steps": self.makespan_steps,
+            "wait_steps": self.wait_steps,
+            "total_path_length": self.total_path_length,
+            "vertex_conflicts": self.vertex_conflicts,
+            "edge_conflicts": self.edge_conflicts,
+            "expanded_high_level_nodes": self.expanded_high_level_nodes,
+            "lower_bound_cost": self.lower_bound_cost,
+            "solution_cost": self.solution_cost,
+            "pairwise_collision_steps": self.pairwise_collision_steps,
+            "map_collision_steps": self.map_collision_steps,
+            "coordinate_yield_steps": self.coordinate_yield_steps,
+            "timed_out": self.timed_out,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "MultiAgentRunMetrics":
+        return cls(
+            planned_agents=data["planned_agents"],
+            total_agents=data["total_agents"],
+            makespan_steps=data["makespan_steps"],
+            wait_steps=data["wait_steps"],
+            total_path_length=data["total_path_length"],
+            vertex_conflicts=data.get("vertex_conflicts", 0),
+            edge_conflicts=data.get("edge_conflicts", 0),
+            expanded_high_level_nodes=data.get("expanded_high_level_nodes", 0),
+            lower_bound_cost=data.get("lower_bound_cost", 0.0),
+            solution_cost=data.get("solution_cost", 0.0),
+            pairwise_collision_steps=data.get("pairwise_collision_steps", 0),
+            map_collision_steps=data.get("map_collision_steps", 0),
+            coordinate_yield_steps=data.get("coordinate_yield_steps", 0),
+            timed_out=bool(data.get("timed_out", False)),
+        )
+
+
+@dataclass(frozen=True)
 class ScenarioSpec:
     """A backend-specific execution of a backend-independent route."""
 
@@ -239,6 +420,7 @@ class ScenarioSpec:
     seed: int = 0
     metadata: dict[str, Any] = field(default_factory=dict)
     sensors: dict[str, Any] = field(default_factory=dict)
+    multi_agent: MultiAgentSpec | None = None
 
     def __post_init__(self) -> None:
         if not self.scenario_id.strip():
@@ -247,6 +429,8 @@ class ScenarioSpec:
             raise TypeError("backend must be a BackendSpec")
         if not isinstance(self.simulation, SimulationSpec):
             raise TypeError("simulation must be a SimulationSpec")
+        if self.multi_agent is not None and not isinstance(self.multi_agent, MultiAgentSpec):
+            raise TypeError("multi_agent must be a MultiAgentSpec")
         for name in ("planner", "controller", "local_planner"):
             if not str(getattr(self, name)).strip():
                 raise ValueError(f"{name} must not be empty")
@@ -266,7 +450,7 @@ class ScenarioSpec:
             "sensors", self.sensors))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "schema_version": SCHEMA_VERSION,
             "artifact_type": SCENARIO_TYPE,
             "scenario_id": self.scenario_id,
@@ -292,6 +476,9 @@ class ScenarioSpec:
             "metadata": self.metadata,
             "sensors": self.sensors,
         }
+        if self.multi_agent is not None:
+            result["multi_agent"] = self.multi_agent.to_dict()
+        return result
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ScenarioSpec":
@@ -299,6 +486,7 @@ class ScenarioSpec:
         route = data["route"]
         components = data["components"]
         run = data["run"]
+        multi_agent_raw = data.get("multi_agent")
         return cls(
             scenario_id=str(data["scenario_id"]),
             backend=BackendSpec.from_dict(data["backend"]),
@@ -314,6 +502,10 @@ class ScenarioSpec:
             seed=run.get("seed", 0),
             metadata=dict(data.get("metadata", {})),
             sensors=dict(data.get("sensors", {})),
+            multi_agent=(
+                MultiAgentSpec.from_dict(multi_agent_raw)
+                if multi_agent_raw is not None else None
+            ),
         )
 
     def save_json(self, path: str | Path) -> Path:
@@ -413,12 +605,16 @@ class RunArtifact:
     planner_metrics: dict[str, Any] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
     artifact_refs: dict[str, str] = field(default_factory=dict)
+    multi_agent_metrics: MultiAgentRunMetrics | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.scenario, ScenarioSpec):
             raise TypeError("scenario must be a ScenarioSpec")
         if not isinstance(self.metrics, RunMetrics):
             raise TypeError("metrics must be RunMetrics")
+        if (self.multi_agent_metrics is not None and
+                not isinstance(self.multi_agent_metrics, MultiAgentRunMetrics)):
+            raise TypeError("multi_agent_metrics must be MultiAgentRunMetrics")
         object.__setattr__(self, "planner_metrics", _mapping(
             "planner_metrics", self.planner_metrics))
         object.__setattr__(self, "metadata", _mapping(
@@ -439,6 +635,8 @@ class RunArtifact:
             "planner_metrics": self.planner_metrics,
             "metadata": self.metadata,
         }
+        if self.multi_agent_metrics is not None:
+            data["multi_agent_metrics"] = self.multi_agent_metrics.to_dict()
         # Keep the pre-v1 flat summary fields during the versioned migration.
         # Readers should prefer scenario/metrics/artifacts; these aliases can
         # be removed only in a future schema version.
@@ -469,6 +667,7 @@ class RunArtifact:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "RunArtifact":
         _require_version(data, RUN_TYPE)
+        ma_metrics_raw = data.get("multi_agent_metrics")
         return cls(
             scenario=ScenarioSpec.from_dict(data["scenario"]),
             metrics=RunMetrics.from_dict(data["metrics"]),
@@ -480,6 +679,10 @@ class RunArtifact:
                 for key, value in data.get("artifacts", {}).items()
                 if key != "trace_csv"
             },
+            multi_agent_metrics=(
+                MultiAgentRunMetrics.from_dict(ma_metrics_raw)
+                if ma_metrics_raw is not None else None
+            ),
         )
 
     def save_json(self, path: str | Path) -> Path:

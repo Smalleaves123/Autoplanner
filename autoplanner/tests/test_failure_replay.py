@@ -22,6 +22,7 @@ from failure_replay import (  # noqa: E402
 )
 from validation_suites import (  # noqa: E402
     DynamicAgentSpec,
+    MultiAgentCaseSpec,
     PerturbationSpec,
     ValidationCase,
 )
@@ -105,6 +106,57 @@ class FailureReplayTests(unittest.TestCase):
             "(p/'metrics.json').write_text(json.dumps({'success':False}))")
         bundle = FailureBundle(
             "agent", case, case, 0, "", "",
+            (sys.executable, "-c", script, "--output-dir", "unused"))
+        with tempfile.TemporaryDirectory() as temporary:
+            return_code, reproduced, artifact = replay_bundle(
+                bundle, Path(temporary) / "replay")
+            self.assertTrue(artifact.exists())
+        self.assertEqual(return_code, 0)
+        self.assertTrue(reproduced)
+
+    def test_multi_agent_minimizer_drops_unnecessary_agents(self) -> None:
+        case = ValidationCase(
+            "ma-conflict",
+            "multi_agent",
+            7,
+            multi_agent=MultiAgentCaseSpec(
+                algorithm="ecbs",
+                starts=((1, 1), (2, 2), (8, 2)),
+                goals=((1, 5), (8, 2), (2, 2)),
+                priority_order=(0, 1, 2),
+            ),
+        )
+        minimized, attempts = minimize_failure_case(
+            case,
+            lambda candidate: (
+                (2, 2) in candidate.multi_agent.starts and
+                (8, 2) in candidate.multi_agent.starts
+            ),
+        )
+        self.assertGreater(attempts, 0)
+        self.assertEqual(minimized.multi_agent.starts, ((2, 2), (8, 2)))
+        self.assertEqual(minimized.multi_agent.priority_order, (0, 1))
+
+    def test_multi_agent_replay_detects_run_failure_in_manifest(self) -> None:
+        case = ValidationCase(
+            "ma-fail",
+            "multi_agent",
+            9,
+            multi_agent=MultiAgentCaseSpec(
+                algorithm="cbs",
+                starts=((2, 2), (8, 2)),
+                goals=((8, 2), (2, 2)),
+            ),
+        )
+        script = (
+            "import json,pathlib,sys;"
+            "p=pathlib.Path(sys.argv[sys.argv.index('--output-dir')+1]);"
+            "p.mkdir(parents=True,exist_ok=True);"
+            "(p/'experiment_manifest.json').write_text(json.dumps({"
+            "'runs':[{'metrics':{'run_success':False}}]}))"
+        )
+        bundle = FailureBundle(
+            "ma-fail", case, case, 0, "", "",
             (sys.executable, "-c", script, "--output-dir", "unused"))
         with tempfile.TemporaryDirectory() as temporary:
             return_code, reproduced, artifact = replay_bundle(

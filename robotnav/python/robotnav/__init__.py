@@ -42,7 +42,12 @@ from .dynamic import (
 from .multi_agent import (
     CooperativeAgentPlan,
     CooperativePlanResult,
+    MultiAgentAgentResult,
+    MultiAgentContinuousSample,
+    MultiAgentSimulationConfig,
+    MultiAgentSimulationResult,
     plan_cooperative,
+    simulate_cooperative,
 )
 from .simulation import (
     EntityObservation,
@@ -123,7 +128,12 @@ __all__ = [
     "run_dynamic_scenario",
     "CooperativeAgentPlan",
     "CooperativePlanResult",
+    "MultiAgentAgentResult",
+    "MultiAgentContinuousSample",
+    "MultiAgentSimulationConfig",
+    "MultiAgentSimulationResult",
     "plan_cooperative",
+    "simulate_cooperative",
     "SimulationClock",
     "WorldConfig",
     "WorldEntity",

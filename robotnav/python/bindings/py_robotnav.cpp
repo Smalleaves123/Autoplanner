@@ -232,7 +232,8 @@ py::dict planCooperative(
     const std::string& algorithm,
     bool allow_shared_goals,
     const std::vector<std::size_t>& priority_order,
-    std::size_t max_cbs_nodes) {
+    std::size_t max_cbs_nodes,
+    double suboptimality_bound) {
     autoplanner::GridMap map;
     if (!map.loadFromTxt(map_path)) {
         throw std::runtime_error("failed to load occupancy map: " + map_path);
@@ -241,20 +242,36 @@ py::dict planCooperative(
     std::vector<autoplanner::Point2i> goal_points;
     for (const auto& point : starts) start_points.emplace_back(point.first, point.second);
     for (const auto& point : goals) goal_points.emplace_back(point.first, point.second);
-    if (algorithm != "prioritized" && algorithm != "cbs") {
+    if (algorithm != "prioritized" && algorithm != "cbs" &&
+        algorithm != "ecbs") {
         throw std::invalid_argument(
-            "algorithm must be 'prioritized' or 'cbs'");
+            "algorithm must be 'prioritized', 'cbs', or 'ecbs'");
     }
-    robotnav::CooperativeAStarPlanner planner({
-        allow_diagonal, allow_wait, max_time_steps, algorithm == "cbs",
-        allow_shared_goals, priority_order, max_cbs_nodes});
-    const auto result = planner.plan(map, start_points, goal_points);
+    robotnav::CooperativeAStarOptions options;
+    options.allow_diagonal = allow_diagonal;
+    options.allow_wait = allow_wait;
+    options.max_time_steps = max_time_steps;
+    options.use_cbs = algorithm == "cbs";
+    options.use_ecbs = algorithm == "ecbs";
+    options.allow_shared_goals = allow_shared_goals;
+    options.priority_order = priority_order;
+    options.max_cbs_nodes = max_cbs_nodes;
+    options.suboptimality_bound = suboptimality_bound;
+    robotnav::CooperativeAStarPlanner planner(options);
+    robotnav::MultiAgentPlanResult result;
+    {
+        py::gil_scoped_release release;
+        result = planner.plan(map, start_points, goal_points);
+    }
     py::dict output;
     output["success"] = result.success;
     output["message"] = result.message;
     output["planned_agents"] = result.planned_agents;
     output["vertex_conflicts"] = result.vertex_conflicts;
     output["edge_conflicts"] = result.edge_conflicts;
+    output["expanded_high_level_nodes"] = result.expanded_high_level_nodes;
+    output["lower_bound_cost"] = result.lower_bound_cost;
+    output["solution_cost"] = result.solution_cost;
     py::list plans;
     for (const auto& plan : result.plans) {
         py::dict item;
@@ -385,5 +402,6 @@ PYBIND11_MODULE(_robotnav, module) {
                py::arg("algorithm") = "prioritized",
                py::arg("allow_shared_goals") = false,
                py::arg("priority_order") = std::vector<std::size_t>{},
-               py::arg("max_cbs_nodes") = 10000);
+               py::arg("max_cbs_nodes") = 10000,
+               py::arg("suboptimality_bound") = 1.5);
 }

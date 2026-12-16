@@ -9,7 +9,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-import robotnav
+from multi_agent_experiment import (
+    execute_multi_agent_case,
+    write_discrete_trace as _write_trace,
+    write_scenario_manifests,
+)
 from multi_agent_scenarios import generate_scenarios
 
 
@@ -72,50 +76,6 @@ def _manifest_scenarios(path: Path) -> list[tuple[str, tuple[list[tuple[int, int
     return result
 
 
-def _write_trace(
-    path: Path,
-    starts: list[tuple[int, int]],
-    goals: list[tuple[int, int]],
-    result: Any,
-) -> int:
-    """Write a padded, long-form trace suitable for plotting and replay."""
-    makespan = max((len(plan.path) for plan in result.plans), default=0)
-    fields = (
-        "time_step", "agent", "x", "y", "start_x", "start_y",
-        "goal_x", "goal_y", "active", "wait", "planned", "success",
-    )
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
-        writer.writeheader()
-        for agent, (start, goal) in enumerate(zip(starts, goals)):
-            plan = result.plans[agent] if agent < len(result.plans) else None
-            points = list(plan.path) if plan is not None else []
-            planned = bool(plan is not None and plan.success)
-            for time_step in range(makespan):
-                if time_step < len(points):
-                    point = points[time_step]
-                elif points:
-                    point = points[-1]
-                else:
-                    point = (float(start[0]), float(start[1]))
-                previous = points[time_step - 1] if time_step > 0 and time_step < len(points) else point
-                writer.writerow({
-                    "time_step": time_step,
-                    "agent": agent,
-                    "x": point[0],
-                    "y": point[1],
-                    "start_x": start[0],
-                    "start_y": start[1],
-                    "goal_x": goal[0],
-                    "goal_y": goal[1],
-                    "active": planned and time_step < len(points),
-                    "wait": planned and time_step > 0 and point == previous,
-                    "planned": planned,
-                    "success": planned,
-                })
-    return makespan
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--map", default="autoplanner/data/maps/simple_50x50.txt")
@@ -125,14 +85,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-time-steps", type=int, default=120)
     parser.add_argument("--max-cbs-nodes", type=int, default=10000)
     parser.add_argument(
-        "--algorithm", choices=("prioritized", "cbs", "both"), default="both",
-        help="multi-agent solver or both for a side-by-side comparison")
+        "--algorithm",
+        choices=("prioritized", "cbs", "ecbs", "both", "all"),
+        default="both",
+        help="multi-agent solver ('both' = prioritized+cbs; 'all' = prioritized+cbs+ecbs)",
+    )
+    parser.add_argument(
+        "--suboptimality-bound", type=float, default=1.5,
+        help="suboptimality bound w >= 1.0 for ECBS (default: 1.5)",
+    )
     parser.add_argument(
         "--priority-order", default="",
         help="comma-separated input-agent order for prioritized planning")
     parser.add_argument(
         "--allow-shared-goals", action="store_true",
         help="allow agents to finish simultaneously at an identical goal")
+    parser.add_argument(
+        "--continuous", action="store_true",
+        help="execute planned paths in continuous SimulationWorld")
+    parser.add_argument(
+        "--execution-model",
+        choices=("kinematic_bicycle", "dynamic_bicycle", "differential_drive"),
+        default="kinematic_bicycle",
+        help="continuous execution model when --continuous is enabled")
+    parser.add_argument(
+        "--controller",
+        choices=("pid", "pure_pursuit", "stanley", "mpc"),
+        default="pure_pursuit",
+        help="continuous trajectory controller when --continuous is enabled")
+    parser.add_argument(
+        "--no-coordinate-agents", action="store_true",
+        help="disable online pairwise coordination during continuous execution")
     parser.add_argument(
         "--random-scenarios", type=int, default=0,
         help="append this many seeded random scenarios")
@@ -147,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--max-time-steps must be positive")
     if args.max_cbs_nodes <= 0:
         raise SystemExit("--max-cbs-nodes must be positive")
+    if args.suboptimality_bound < 1.0:
+        raise SystemExit("--suboptimality-bound must be >= 1.0")
     if args.random_scenarios < 0:
         raise SystemExit("--random-scenarios must be non-negative")
     if args.random_agents <= 0:
@@ -154,7 +139,12 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     names = tuple(SCENARIOS) if args.scenario == "all" else (args.scenario,)
-    algorithms = ("prioritized", "cbs") if args.algorithm == "both" else (args.algorithm,)
+    if args.algorithm == "both":
+        algorithms: tuple[str, ...] = ("prioritized", "cbs")
+    elif args.algorithm == "all":
+        algorithms = ("prioritized", "cbs", "ecbs")
+    else:
+        algorithms = (args.algorithm,)
     if args.scenario_manifest and args.random_scenarios:
         raise SystemExit("--scenario-manifest cannot be combined with --random-scenarios")
     if args.scenario_manifest:
@@ -174,6 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as error:
             raise SystemExit(str(error)) from error
     rows = []
+    artifacts = []
     for name, (starts, goals), scenario_seed in scenario_specs:
         if args.priority_order:
             try:
@@ -183,43 +174,30 @@ def main(argv: list[str] | None = None) -> int:
         else:
             priority_order = None
         for algorithm in algorithms:
-            result = robotnav.plan_cooperative(
-                args.map, starts, goals, allow_diagonal=False,
-                allow_wait=True, max_time_steps=args.max_time_steps,
+            row, artifact = execute_multi_agent_case(
+                scenario_id=name,
+                map_path=args.map,
+                output_dir=output_dir,
+                starts=starts,
+                goals=goals,
                 algorithm=algorithm,
+                allow_diagonal=False,
+                allow_wait=True,
                 allow_shared_goals=args.allow_shared_goals,
+                max_time_steps=args.max_time_steps,
+                max_cbs_nodes=args.max_cbs_nodes,
+                suboptimality_bound=args.suboptimality_bound,
                 priority_order=priority_order,
-                max_cbs_nodes=args.max_cbs_nodes)
-            trace_path = output_dir / f"trace_{algorithm}_{name}.csv"
-            makespan = _write_trace(trace_path, starts, goals, result)
-            wait_steps = sum(
-                sum(1 for first, second in zip(plan.path, plan.path[1:])
-                    if first == second)
-                for plan in result.plans)
-            total_length = sum(plan.path_length for plan in result.plans)
-            rows.append({
-                "scenario": name,
-                "algorithm": algorithm,
-                "allow_shared_goals": args.allow_shared_goals,
-                "priority_order": priority_order or [],
-                "max_cbs_nodes": args.max_cbs_nodes,
-                "seed": scenario_seed if scenario_seed is not None else args.seed,
-                "starts": starts,
-                "goals": goals,
-                "agents": len(starts),
-                "success": result.success,
-                "planned_agents": result.planned_agents,
-                "vertex_conflicts": result.vertex_conflicts,
-                "edge_conflicts": result.edge_conflicts,
-                "makespan_steps": makespan,
-                "wait_steps": wait_steps,
-                "total_path_length": total_length,
-                "trace_csv": trace_path.name,
-                "agent_paths": [
-                    [[x, y] for x, y in plan.path] for plan in result.plans
-                ],
-                "message": result.message,
-            })
+                continuous_execution=args.continuous,
+                execution_model=args.execution_model,
+                controller=args.controller,
+                coordinate_agents=not args.no_coordinate_agents,
+                seed=scenario_seed if scenario_seed is not None else args.seed,
+            )
+            rows.append(row)
+            artifacts.append(artifact)
+
+    write_scenario_manifests(output_dir, artifacts)
     with (output_dir / "multi_agent_benchmark.csv").open(
             "w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=tuple(rows[0]))
@@ -249,10 +227,14 @@ def main(argv: list[str] | None = None) -> int:
                 "mean_total_path_length": (
                     sum(row["total_path_length"] for row in algorithm_rows)
                     / len(algorithm_rows) if algorithm_rows else 0.0),
+                "mean_expanded_nodes": (
+                    sum(row["expanded_high_level_nodes"] for row in algorithm_rows)
+                    / len(algorithm_rows) if algorithm_rows else 0.0),
             }
         json.dump({
             "benchmark": "multi_agent_cooperative_astar",
             "seed": args.seed,
+            "continuous_execution": args.continuous,
             "summary": by_algorithm,
             "runs": rows,
         },

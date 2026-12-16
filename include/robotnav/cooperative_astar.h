@@ -23,6 +23,11 @@ struct CooperativeAStarOptions {
     std::vector<std::size_t> priority_order;
     // Bound high-level CBS expansions to keep stress benchmarks predictable.
     std::size_t max_cbs_nodes = 10000;
+    // When enabled, use bounded-suboptimal Enhanced CBS (ECBS) with focal
+    // search at both high and low levels.
+    bool use_ecbs = false;
+    // Suboptimality bound w >= 1.0 enforced by ECBS (cost <= w * lower_bound).
+    double suboptimality_bound = 1.5;
 };
 
 struct MultiAgentPlanResult {
@@ -32,6 +37,9 @@ struct MultiAgentPlanResult {
     std::size_t vertex_conflicts = 0;
     std::size_t edge_conflicts = 0;
     std::string message;
+    std::size_t expanded_high_level_nodes = 0;
+    double lower_bound_cost = 0.0;
+    double solution_cost = 0.0;
 };
 
 // Prioritized Cooperative A*: agents are planned in input order. Completed

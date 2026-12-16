@@ -14,7 +14,8 @@ from typing import Any, Mapping, Sequence
 
 SCHEMA_VERSION = 1
 SUITE_TYPE = "robotnav.validation.suite"
-_CASE_KINDS = {"tracking", "dynamic_agents"}
+_CASE_KINDS = {"tracking", "dynamic_agents", "multi_agent"}
+_MULTI_AGENT_ALGORITHMS = {"prioritized", "cbs", "ecbs"}
 
 
 def _finite_non_negative(name: str, value: Any) -> float:
@@ -233,12 +234,95 @@ class DynamicAgentSpec:
 
 
 @dataclass(frozen=True)
+class MultiAgentCaseSpec:
+    """Deterministic multi-agent solver and optional continuous execution case."""
+
+    algorithm: str
+    starts: tuple[tuple[int, int], ...]
+    goals: tuple[tuple[int, int], ...]
+    max_time_steps: int = 120
+    max_cbs_nodes: int = 10000
+    suboptimality_bound: float = 1.5
+    allow_diagonal: bool = False
+    allow_wait: bool = True
+    allow_shared_goals: bool = False
+    priority_order: tuple[int, ...] = ()
+    continuous_execution: bool = False
+    execution_model: str = "kinematic_bicycle"
+    controller: str = "stanley"
+    case_timeout_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.algorithm not in _MULTI_AGENT_ALGORITHMS:
+            raise ValueError(f"unsupported multi-agent algorithm: {self.algorithm!r}")
+        starts = tuple((_integer("start_x", p[0]), _integer("start_y", p[1])) for p in self.starts)
+        goals = tuple((_integer("goal_x", p[0]), _integer("goal_y", p[1])) for p in self.goals)
+        if not starts or len(starts) != len(goals):
+            raise ValueError("starts and goals must have the same non-zero length")
+        object.__setattr__(self, "starts", starts)
+        object.__setattr__(self, "goals", goals)
+        for name in ("max_time_steps", "max_cbs_nodes"):
+            value = _non_negative_int(name, getattr(self, name))
+            if value < 1:
+                raise ValueError(f"{name} must be positive")
+            object.__setattr__(self, name, value)
+        bound = float(self.suboptimality_bound)
+        if not math.isfinite(bound) or bound < 1.0:
+            raise ValueError("suboptimality_bound must be finite and >= 1.0")
+        object.__setattr__(self, "suboptimality_bound", bound)
+        object.__setattr__(self, "case_timeout_s", _finite_non_negative(
+            "case_timeout_s", self.case_timeout_s))
+        order = tuple(_non_negative_int("priority_order", v) for v in self.priority_order)
+        if order and (len(order) != len(starts) or sorted(order) != list(range(len(starts)))):
+            raise ValueError("priority_order must contain every agent exactly once")
+        object.__setattr__(self, "priority_order", order)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "algorithm": self.algorithm,
+            "starts": [list(p) for p in self.starts],
+            "goals": [list(p) for p in self.goals],
+            "max_time_steps": self.max_time_steps,
+            "max_cbs_nodes": self.max_cbs_nodes,
+            "suboptimality_bound": self.suboptimality_bound,
+            "allow_diagonal": bool(self.allow_diagonal),
+            "allow_wait": bool(self.allow_wait),
+            "allow_shared_goals": bool(self.allow_shared_goals),
+            "priority_order": list(self.priority_order),
+            "continuous_execution": bool(self.continuous_execution),
+            "execution_model": self.execution_model,
+            "controller": self.controller,
+            "case_timeout_s": self.case_timeout_s,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "MultiAgentCaseSpec":
+        return cls(
+            algorithm=str(data["algorithm"]),
+            starts=tuple(tuple(p) for p in data["starts"]),
+            goals=tuple(tuple(p) for p in data["goals"]),
+            max_time_steps=data.get("max_time_steps", 120),
+            max_cbs_nodes=data.get("max_cbs_nodes", 10000),
+            suboptimality_bound=data.get("suboptimality_bound", 1.5),
+            allow_diagonal=bool(data.get("allow_diagonal", False)),
+            allow_wait=bool(data.get("allow_wait", True)),
+            allow_shared_goals=bool(data.get("allow_shared_goals", False)),
+            priority_order=tuple(data.get("priority_order", ())),
+            continuous_execution=bool(data.get("continuous_execution", False)),
+            execution_model=str(data.get("execution_model", "kinematic_bicycle")),
+            controller=str(data.get("controller", "stanley")),
+            case_timeout_s=data.get("case_timeout_s", 0.0),
+        )
+
+
+@dataclass(frozen=True)
 class ValidationCase:
     case_id: str
     kind: str
     seed: int
     perturbation: PerturbationSpec = field(default_factory=PerturbationSpec)
     dynamic_agents: tuple[DynamicAgentSpec, ...] = field(default_factory=tuple)
+    multi_agent: MultiAgentCaseSpec | None = None
 
     def __post_init__(self) -> None:
         if not self.case_id.strip():
@@ -246,22 +330,34 @@ class ValidationCase:
         if self.kind not in _CASE_KINDS:
             raise ValueError(f"unsupported validation case kind: {self.kind!r}")
         object.__setattr__(self, "seed", _non_negative_int("seed", self.seed))
-        if self.kind == "tracking" and self.dynamic_agents:
-            raise ValueError("tracking cases cannot contain dynamic agents")
-        if self.kind == "dynamic_agents" and not self.dynamic_agents:
-            raise ValueError("dynamic-agent cases require at least one agent")
+        if self.kind == "tracking" and (self.dynamic_agents or self.multi_agent is not None):
+            raise ValueError("tracking cases cannot contain dynamic or multi-agent specs")
+        if self.kind == "dynamic_agents":
+            if not self.dynamic_agents:
+                raise ValueError("dynamic-agent cases require at least one agent")
+            if self.multi_agent is not None:
+                raise ValueError("dynamic-agent cases cannot contain multi_agent")
+        if self.kind == "multi_agent":
+            if self.multi_agent is None:
+                raise ValueError("multi-agent cases require multi_agent spec")
+            if self.dynamic_agents:
+                raise ValueError("multi-agent cases cannot contain dynamic_agents")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "case_id": self.case_id,
             "kind": self.kind,
             "seed": self.seed,
             "perturbation": self.perturbation.to_dict(),
             "dynamic_agents": [agent.to_dict() for agent in self.dynamic_agents],
         }
+        if self.multi_agent is not None:
+            result["multi_agent"] = self.multi_agent.to_dict()
+        return result
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "ValidationCase":
+        multi_agent_raw = data.get("multi_agent")
         return cls(
             case_id=str(data["case_id"]), kind=str(data["kind"]),
             seed=data["seed"],
@@ -269,6 +365,10 @@ class ValidationCase:
                 data.get("perturbation", {})),
             dynamic_agents=tuple(DynamicAgentSpec.from_dict(agent)
                                  for agent in data.get("dynamic_agents", ())),
+            multi_agent=(
+                MultiAgentCaseSpec.from_dict(multi_agent_raw)
+                if multi_agent_raw is not None else None
+            ),
         )
 
 

@@ -87,6 +87,38 @@ def minimize_failure_case(
 
     current = case
     attempts = 0
+    if case.kind == "multi_agent" and case.multi_agent is not None:
+        changed = True
+        while changed and len(current.multi_agent.starts) > 1:
+            changed = False
+            spec = current.multi_agent
+            for index in range(len(spec.starts)):
+                new_starts = spec.starts[:index] + spec.starts[index + 1:]
+                new_goals = spec.goals[:index] + spec.goals[index + 1:]
+                new_order: tuple[int, ...] = ()
+                if spec.priority_order:
+                    remapped = [
+                        agent - 1 if agent > index else agent
+                        for agent in spec.priority_order
+                        if agent != index
+                    ]
+                    new_order = tuple(remapped)
+                candidate = replace(
+                    current,
+                    multi_agent=replace(
+                        spec,
+                        starts=new_starts,
+                        goals=new_goals,
+                        priority_order=new_order,
+                    ),
+                )
+                attempts += 1
+                if failure_persists(candidate):
+                    current = candidate
+                    changed = True
+                    break
+        return current, attempts
+
     if case.kind == "dynamic_agents":
         changed = True
         while changed and len(current.dynamic_agents) > 1:
@@ -216,7 +248,7 @@ def preserve_failure_bundle(
         shutil.copytree(artifact.parent, captured, dirs_exist_ok=True)
     replay_command = [str(value) for value in execution_result["command"]]
     inputs = output / "inputs"
-    for option in ("--map", "--path"):
+    for option in ("--map", "--path", "--replay-case", "--scenario-manifest"):
         if option not in replay_command:
             continue
         index = replay_command.index(option)
@@ -251,7 +283,7 @@ def replay_bundle(bundle: FailureBundle, output_dir: str | Path,
     if command and Path(command[0]).name.startswith("python"):
         command[0] = sys.executable
     completed = subprocess.run(command, cwd=cwd, text=True)
-    if bundle.minimized_case.kind == "tracking":
+    if bundle.minimized_case.kind in {"tracking", "multi_agent"}:
         artifact = output / "experiment_manifest.json"
     else:
         artifact = output / "metrics.json"
@@ -266,6 +298,11 @@ def replay_bundle(bundle: FailureBundle, output_dir: str | Path,
         runs = data.get("runs", [])
         reproduced = bool(runs) and any(
             not bool(run.get("metrics", {}).get("goal_reached", False))
+            for run in runs)
+    elif bundle.minimized_case.kind == "multi_agent":
+        runs = data.get("runs", [])
+        reproduced = bool(runs) and any(
+            not bool(run.get("metrics", {}).get("run_success", False))
             for run in runs)
     else:
         reproduced = not bool(data.get("success", False))

@@ -117,11 +117,11 @@ integration surfaces.
 - [ ] Expand noisy/partial-view localization comparisons and scalability benchmarks.
 - [x] Add multi-agent parameter sweeps, trace visualization, and collision
   validation tools.
-- [ ] Store multi-agent runs in the versioned experiment manifest schema used
+- [x] Store multi-agent runs in the versioned experiment manifest schema used
   by single-robot and physics experiments.
-- [ ] Add resumable batch execution, per-case timeouts, and failure bundles for
+- [x] Add resumable batch execution, per-case timeouts, and failure bundles for
   multi-agent sweeps.
-- [ ] Connect discrete multi-agent plans to continuous dynamic bicycle and
+- [x] Connect discrete multi-agent plans to continuous dynamic bicycle and
   differential-drive execution simulation.
 - [x] Build a replayable perception-to-prediction-to-planning closed-loop
   scenario runner.
@@ -144,7 +144,7 @@ integration surfaces.
 - Semantic and multi-resolution costmaps.
 - Multi-modal learned obstacle prediction with classical safety supervision.
 - Anytime and risk-bounded kinodynamic planning.
-- Conflict-based multi-agent planning with bounded suboptimality (ECBS).
+- [x] Conflict-based multi-agent planning with bounded suboptimality (ECBS).
 
 These tracks should start only after the deterministic dynamic-navigation
 baseline and evaluation contracts are stable.

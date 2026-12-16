@@ -669,17 +669,30 @@ python autoplanner/scripts/dynamic_bicycle_sweep.py
 
 The sweep writes one trace per case plus `sweep.csv` and `sweep.json`.
 
-The C++ API includes `robotnav::CooperativeAStarPlanner` with two deterministic
-multi-robot modes: the default prioritized Cooperative A* baseline and an
-optional Conflict-Based Search (CBS) mode. Both enforce vertex and edge
-reservations; CBS branches on conflicts and can resolve cases where a fixed
-priority order gets stuck.
+The C++ API includes `robotnav::CooperativeAStarPlanner` with three deterministic
+multi-robot modes: the default prioritized Cooperative A* baseline, exact
+Conflict-Based Search (CBS), and bounded-suboptimal Enhanced CBS (ECBS). All
+three enforce vertex and edge reservations; CBS and ECBS branch on conflicts
+and resolve cases where a fixed priority order gets stuck, while ECBS uses
+high- and low-level focal search to stay within `suboptimality_bound *
+lower_bound_cost`.
 
 Run the bundled multi-agent benchmark with:
 
 ```bash
 PYTHONPATH=build/python-build/python \
-python autoplanner/scripts/multi_agent_benchmark.py --algorithm both
+python autoplanner/scripts/multi_agent_benchmark.py --algorithm all
+```
+
+To execute discrete multi-agent plans through the continuous `SimulationWorld`
+with kinematic bicycle, dynamic bicycle, or differential-drive physics and
+pairwise coordination:
+
+```bash
+PYTHONPATH=build/python-build/python \
+python autoplanner/scripts/multi_agent_benchmark.py \
+  --scenario crossing --algorithm all --continuous \
+  --execution-model dynamic_bicycle --controller pure_pursuit
 ```
 
 For reproducible randomized stress scenarios, append seeded assignments to
@@ -716,7 +729,9 @@ python autoplanner/scripts/multi_agent_benchmark.py \
 The manifest stores every start/goal assignment and difficulty summary, so
 different planners and later experiments consume the same tasks.
 
-For a matrix sweep over agent counts, seeds, and CBS budgets, use:
+For a matrix sweep over agent counts, seeds, solvers, and CBS/ECBS budgets with
+resumable checkpoints, per-case timeouts, versioned `ExperimentManifest` files,
+and minimized failure bundles:
 
 ```bash
 PYTHONPATH=build/python-build/python:autoplanner/scripts \
@@ -724,11 +739,17 @@ python autoplanner/scripts/multi_agent_sweep.py \
   --seeds 1234,1235 \
   --agent-counts 2,3,4 \
   --cbs-node-budgets 1000,5000,10000 \
-  --scenarios-per-seed 10
+  --algorithms prioritized,cbs,ecbs \
+  --suboptimality-bounds 1.5 \
+  --scenarios-per-seed 10 \
+  --case-timeout-s 10.0 \
+  --resume
 ```
 
-The sweep records success rate, successful-run path metrics, mean/p95 runtime,
-and conflict counts in `multi_agent_sweep.csv` and `.json`.
+The sweep records success rate, timeouts, successful-run path metrics, mean/p95
+runtime, expanded nodes, and conflict counts in `multi_agent_sweep.csv` and
+`.json`, writes per-scenario `ExperimentManifest` files under `manifests/`, and
+preserves any failed or timed-out cases under `failures/` for `replay_failure.py`.
 
 To render a compact four-panel report from the JSON output:
 
@@ -770,13 +791,16 @@ collisions after an agent has completed. Use `--allow-shared-goals` when the
 scenario intentionally permits simultaneous completion at a shared target.
 
 The Python API keeps the prioritized baseline as its default; select CBS with
-`plan_cooperative(..., algorithm="cbs")`. For co-located destinations,
+`plan_cooperative(..., algorithm="cbs")` or bounded-suboptimal ECBS with
+`plan_cooperative(..., algorithm="ecbs", suboptimality_bound=1.5)`, and execute
+plans continuously with `simulate_cooperative(map_path, plan_result, config)`.
+For co-located destinations,
 `allow_shared_goals=True` models agents as complete when they reach the shared
 goal at the same time.
 
 Prioritized planning accepts `priority_order=[...]` in the Python API (or
 `--priority-order 2,0,1` in the benchmark); the returned plan list remains in
-the original input-agent order. CBS ignores this setting by design.
+the original input-agent order. CBS and ECBS ignore this setting by design.
 
 See `examples/python/quick_plan.py` and `examples/python/track_path.py` for
 complete runnable examples.
